@@ -1636,7 +1636,7 @@ t = anchorR − 1.5p = 99 − 90 = 9
 
 ```powershell
 .\job-build.ps1                  # 构建 + 打开产物目录
-.\job-build.ps1 -Version V1.2    # 覆盖版本前缀（默认 V1.1）
+.\job-build.ps1 -Version V1.3.0    # 覆盖版本前缀（默认 V1.2.0）
 .\job-build.ps1 -NoClean         # 跳过 bin/obj 清理（快速增量构建）
 
 .\job-pack.ps1                   # 打包 + 打开产物目录
@@ -1653,8 +1653,8 @@ t = anchorR − 1.5p = 99 − 90 = 9
 
 ```powershell
 # build.ps1 —— 只构建，不打开目录
-# 参数：-Version（版本前缀，默认 V1.1）、-NoClean
-# 输出：./build/<版本>/     （版本 = "V1.1-yyyyMMddHHmm"）
+# 参数：-Version（版本前缀，默认 V1.2.0）、-NoClean
+# 输出：./build/<版本>/     （版本 = "V1.2.0-yyyyMMddHHmm"）
 dotnet build -c Release
 dotnet publish -c Release -r win-x64 --self-contained false -o ./build/$version
 

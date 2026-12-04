@@ -573,39 +573,6 @@ namespace WinLoop
             win.HideOverlayAnimated();
         }
 
-        private void OnXuanKongSiReleased()
-        {
-            try
-            {
-                // 目前未订阅（隐藏走 ESC 与 OnXuanKongSiEscape），保留但同样只投递：
-                // 万一将来接到钩子线程上，也不会把键盘输入拖住。
-                Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Normal, new Action(() =>
-                {
-                    var win = _xuanKongSiOverlayWindow;
-                    if (win == null) return;
-
-                    // Clear reference only after hide animation completes.
-                    win.HiddenCompleted += (s, e) =>
-                    {
-                        try
-                        {
-                            if (ReferenceEquals(_xuanKongSiOverlayWindow, win))
-                            {
-                                _xuanKongSiOverlayWindow = null;
-                            }
-                        }
-                        catch { }
-                    };
-
-                    win.HideOverlayAnimated();
-                }));
-            }
-            catch (Exception ex)
-            {
-                Log($"OnXuanKongSiReleased error: {ex.Message}");
-            }
-        }
-
         private void OnActionSelected(Models.WindowAction action)
         {
             try
@@ -625,7 +592,14 @@ namespace WinLoop
                 //    等 UI 线程 —— 一条链下来就是每次手势冻结数百毫秒到数秒。
                 Task.Run(() =>
                 {
-                    _actionGate.Wait();
+                    // 带超时的闸门：跨进程窗口操作在目标程序无响应时可能长时间阻塞，
+                    // 若用无参 Wait()，一次卡死会让后续所有动作永远排队（闸门再也放不出来）。
+                    if (!_actionGate.Wait(3000))
+                    {
+                        Log($"Action skipped: previous action still running ({action})");
+                        return;
+                    }
+
                     try
                     {
                         service.ExecuteAction(action, target);
@@ -873,7 +847,8 @@ namespace WinLoop
                     // 但不会每次写都同步落盘。
                     _logWriter.Flush();
 
-                    _logBytes += line.Length + 2;
+                    // 按 UTF-8 实际字节数累计（中文占 3 字节，按字符数算会让阈值偏小三倍）
+                    _logBytes += Encoding.UTF8.GetByteCount(line) + 2;
                     if (_logBytes >= LogMaxBytes)
                     {
                         RotateLog();

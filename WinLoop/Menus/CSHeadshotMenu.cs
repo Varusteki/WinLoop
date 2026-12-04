@@ -188,7 +188,11 @@ namespace WinLoop.Menus
             lock (Gate)
             {
                 if (_geometryReady) return;
-                _geometryReady = true;
+
+                // ⚠️ 完成标志必须放在**构建成功之后**。
+                // 放在最前面的话，一旦首次构建抛异常（Geometry.Combine 在退化图形上会抛），
+                // 标志已是 true，之后每次调用都直接 return —— 实例拿到的是半成品几何
+                // （null 字段），OnRender 里 NRE，菜单永久打不开只能重启。
 
                 // ---- ① 同心圆：完整两圈 ----
                 _ringBody = BuildAnnulus(CSHeadshotLayers.RingInnerLow, CSHeadshotLayers.RingOuterHigh);
@@ -239,6 +243,9 @@ namespace WinLoop.Menus
                     _highlight[i] = Combine(GeometryCombineMode.Intersect,
                         _starBody, BuildSector(BASE_ANGLE_DEG + i * SECTOR_DEG));
                 }
+
+                // 全部构建完毕才置位（见方法开头的说明）
+                _geometryReady = true;
             }
         }
 

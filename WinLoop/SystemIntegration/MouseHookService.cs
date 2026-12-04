@@ -31,7 +31,7 @@ namespace WinLoop.SystemIntegration
         private IntPtr _hookId = IntPtr.Zero;
         private LowLevelMouseProc _mouseProc;
         private Thread _hookThread;
-        private uint _hookThreadId;
+        private volatile uint _hookThreadId;
         private volatile bool _isDisposed;
 
         /// <summary>
@@ -359,6 +359,15 @@ namespace WinLoop.SystemIntegration
             Volatile.Write(ref _isMiddleButtonDown, 0);
             Interlocked.Increment(ref _generation);
 
+            // 先摘钩子，再停消息循环。
+            // 顺序反过来的话，消息循环退出后到 finally 里 Unhook 之间有一个短暂窗口：
+            // 钩子还挂着但已没有线程在处理回调 —— 这段时间的鼠标输入会被系统排队等待。
+            var hook = Interlocked.Exchange(ref _hookId, IntPtr.Zero);
+            if (hook != IntPtr.Zero)
+            {
+                UnhookWindowsHookEx(hook);
+            }
+
             var thread = _hookThread;
             _hookThread = null;
 
@@ -373,12 +382,6 @@ namespace WinLoop.SystemIntegration
                     PostThreadMessage(tid, WM_QUIT, IntPtr.Zero, IntPtr.Zero);
                 }
                 thread.Join(1000);
-            }
-
-            var hook = Interlocked.Exchange(ref _hookId, IntPtr.Zero);
-            if (hook != IntPtr.Zero)
-            {
-                UnhookWindowsHookEx(hook);
             }
         }
 

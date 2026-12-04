@@ -52,6 +52,23 @@ namespace WinLoop.Config
 
                 string json = File.ReadAllText(_configPath);
 
+                // 读到的可能是**写了一半**的文件（设置窗口 SaveConfig 正在覆盖）。
+                // 截断的 JSON 不会以 '}' 结尾，此时退回上一份缓存（哪怕稍旧），
+                // 也比让调用方反序列化失败、拿到默认配置、菜单瞬间变回默认样式好。
+                string trimmed = json.TrimEnd();
+                if (trimmed.Length == 0 || trimmed[trimmed.Length - 1] != '}')
+                {
+                    lock (_cacheLock)
+                    {
+                        if (_cachedJson != null)
+                        {
+                            return _cachedJson;
+                        }
+                    }
+                    App.LogVerbose("ReadConfigText: config looks truncated, no cached fallback");
+                    return null;
+                }
+
                 lock (_cacheLock)
                 {
                     _cachedJson = json;

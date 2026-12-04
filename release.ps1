@@ -8,7 +8,7 @@
 param(
     [string]$BuildScript = "./build.ps1",
     [string]$ISCCPath = "",
-    [string]$Version = "V1.1",
+    [string]$Version = "V1.2.0",
     [switch]$NoZipFallback,
     [switch]$NoClean
 )

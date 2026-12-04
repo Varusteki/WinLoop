@@ -22,6 +22,7 @@ namespace WinLoop.UI
         private MenuItemPosition? _highlightedPosition;
         private ScaleTransform _menuScale;
         private bool _hidden;
+        private DispatcherTimer _hideWatchdog;
 
         // 弹出/收起动画时长。取值偏短，避免掩盖"按下中键即出菜单"的即时感。
         private static readonly Duration ShowDuration = new Duration(TimeSpan.FromMilliseconds(120));
@@ -156,6 +157,10 @@ namespace WinLoop.UI
             _highlightedPosition = null;
             _currentMenu = null;
             _hidden = false;
+
+            // 上一次「取消」留下的淡出看门狗必须停掉：它会在 140ms 后无条件 CompleteHide()，
+            // 若这期间又弹了一次菜单（连点中键），会把这个新窗口直接隐藏掉。
+            StopHideWatchdog();
 
             OverlayCanvas.Children.Clear();
             OverlayCanvas.BeginAnimation(OpacityProperty, null);
@@ -530,22 +535,44 @@ namespace WinLoop.UI
 
                 // 兜底：窗口若在动画期间被隐藏，Completed 可能永远不来。
                 // 用一次性 DispatcherTimer 收尾 —— 绝不在这里 Wait。
-                var watchdog = new DispatcherTimer(DispatcherPriority.Normal, this.Dispatcher)
-                {
-                    Interval = HideDuration.TimeSpan + TimeSpan.FromMilliseconds(60)
-                };
-                watchdog.Tick += (s, e) =>
-                {
-                    watchdog.Stop();
-                    CompleteHide();
-                };
-                watchdog.Start();
+                StartHideWatchdog();
             }
             catch (Exception ex)
             {
                 App.Log($"HideAnimated error: {ex.Message}");
                 CompleteHide();
             }
+        }
+
+        /// <summary>
+        /// 淡出看门狗。整个窗口复用一个实例（旧实现每次 new，正常完成时会空跑一次再自停）。
+        /// </summary>
+        private void StartHideWatchdog()
+        {
+            if (_hideWatchdog == null)
+            {
+                _hideWatchdog = new DispatcherTimer(DispatcherPriority.Normal, this.Dispatcher)
+                {
+                    Interval = HideDuration.TimeSpan + TimeSpan.FromMilliseconds(60)
+                };
+                _hideWatchdog.Tick += (s, e) =>
+                {
+                    _hideWatchdog.Stop();
+                    CompleteHide();
+                };
+            }
+
+            _hideWatchdog.Stop();
+            _hideWatchdog.Start();
+        }
+
+        private void StopHideWatchdog()
+        {
+            try
+            {
+                _hideWatchdog?.Stop();
+            }
+            catch { }
         }
 
         private void CompleteHide()

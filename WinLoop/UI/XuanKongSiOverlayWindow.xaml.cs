@@ -635,7 +635,12 @@ namespace WinLoop.UI
                         var packStreamInfo = Application.GetResourceStream(packUri);
                         if (packStreamInfo != null)
                         {
-                            LayoutImage.Source = LoadBitmapFromStream(packStreamInfo.Stream);
+                            // OnLoad 缓存在 EndInit 时已把图像读进内存，之后流即可释放。
+                            // 不释放的话每次显示都会在包资源上留一个未关闭的流对象。
+                            using (var packStream = packStreamInfo.Stream)
+                            {
+                                LayoutImage.Source = LoadBitmapFromStream(packStream);
+                            }
                             if (LayoutImage.Source != null) return true;
                         }
                     }

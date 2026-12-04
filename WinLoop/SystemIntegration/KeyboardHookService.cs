@@ -15,7 +15,7 @@ namespace WinLoop.SystemIntegration
         private IntPtr _hookId = IntPtr.Zero;
         private LowLevelKeyboardProc _proc;
         private Thread _hookThread;
-        private uint _hookThreadId;
+        private volatile uint _hookThreadId;
         private bool _disposed;
         private volatile bool _isTargetDown;
         private volatile bool _isEscDown;

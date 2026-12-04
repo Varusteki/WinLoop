@@ -1,6 +1,6 @@
 ﻿# WinLoop build script
 # Output: ./build/<version>
-# -Version: override version prefix (default V1.1)
+# -Version: override version prefix (default V1.2.0)
 # -NoClean: skip the bin/obj cleanup (incremental build, faster but risky — see below)
 #
 # 只负责构建 + 发布，不打开资源管理器。
@@ -24,7 +24,7 @@
 # 只有明确知道本次没动资源清单、想快速迭代时，才用 -NoClean 跳过。
 
 param(
-    [string]$Version = "V1.1",
+    [string]$Version = "V1.2.0",
     [switch]$NoClean
 )
 
