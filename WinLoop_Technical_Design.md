@@ -1636,7 +1636,7 @@ t = anchorR − 1.5p = 99 − 90 = 9
 
 ```powershell
 .\job-build.ps1                  # 构建 + 打开产物目录
-.\job-build.ps1 -Version V1.3.0    # 覆盖版本前缀（默认 V1.2.0）
+.\job-build.ps1 -Version V1.3.0    # 覆盖版本前缀（默认 V1.2.1）
 .\job-build.ps1 -NoClean         # 跳过 bin/obj 清理（快速增量构建）
 
 .\job-pack.ps1                   # 打包 + 打开产物目录
@@ -1653,8 +1653,8 @@ t = anchorR − 1.5p = 99 − 90 = 9
 
 ```powershell
 # build.ps1 —— 只构建，不打开目录
-# 参数：-Version（版本前缀，默认 V1.2.0）、-NoClean
-# 输出：./build/<版本>/     （版本 = "V1.2.0-yyyyMMddHHmm"）
+# 参数：-Version（版本前缀，默认 V1.2.1）、-NoClean
+# 输出：./build/<版本>/     （版本 = "V1.2.1-yyyyMMddHHmm"）
 dotnet build -c Release
 dotnet publish -c Release -r win-x64 --self-contained false -o ./build/$version
 
@@ -1926,14 +1926,22 @@ HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run
 用户需求：涉及窗口尺寸修改的动作（左半屏、左三分之二屏等），第一次按当前逻辑触发；
 对同一个窗口再次选择同一菜单则还原窗口原来的尺寸与位置。**已随 V0.2-202610210822 构建**。
 
+> **2026-12-04 修正**：「再次」被实现成了「只要该窗口存过同一动作的锚点就还原」，
+> 中间插了别的动作也不清账。用户实测：右半屏 → 左上 1/4 → 右半屏，第三步把窗口
+> **还原成了居中**（命中了第一步的锚点），而期望是重新执行右半屏。
+> 现在锚点表改为 `Dictionary<IntPtr, SnapAnchor>`（按窗口单键），锚点内记 `Action`：
+> 动作不匹配即视为过期、先丢弃再重新存档；非开关类动作（最小化/最大化/关闭/回到桌面）
+> 执行后也 `ForgetAnchor` 作废锚点。即**只有紧接着再次选择同一菜单才还原**。
+> 自检新增两条断言：`A→B→A 第三段重新 snap`、`A→B→A→A 第四段还原`。
+
 - ✅ **作用范围**：10 个尺寸类动作（半屏 ×4 / 四分屏 ×4 / 三分之二屏 ×2）。
   最小化/最大化/关闭/回到桌面不改。`WindowAction` 枚举零改动（无新动作）。
 - ✅ **接入点**：`ExecuteAction` 的 10 个 case 从直调 `Set*` 改为经
   `ExecuteSnapToggle(action, hwnd, snap)`，snap 逻辑本体一行未动，
   开关语义全部收在新入口里（闭包传原逻辑，避免复制分发 switch）。
-- ✅ **锚点表**：`Dictionary<(WindowAction, IntPtr HWnd), SnapAnchor>`，锁内增删查、
-  锁外动窗口。**双键 = (动作, 窗口)**——"同一个菜单"才是还原条件，
-  左半屏记左半屏的原点、三分之二屏记三分之二屏的原点，换菜单照常 snap。
+- ✅ **锚点表**：`Dictionary<IntPtr, SnapAnchor>`（2026-12-04 前是
+  `Dictionary<(WindowAction, IntPtr HWnd), SnapAnchor>`），锁内增删查、
+  锁外动窗口。锚点内记 `Action`，**动作不匹配即过期** —— 见上方修正说明。
 - ✅ **三个关键正确性设计**：
   ① 存档前先 `ShowWindow(SW_RESTORE)` 再 `GetWindowRect` —— 最小化窗口的矩形是
      (-32000,-32000) 垃圾坐标、最大化窗口是临时满屏矩形，照存还原时会跳走；

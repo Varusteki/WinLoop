@@ -282,16 +282,22 @@ namespace WinLoop.SystemIntegration
 
                 switch (action)
                 {
+                    // 以下四个是"非开关类"动作：执行后打断"连续选择同一菜单"的连续性，
+                    // 先作废该窗口的存档锚点（见 ForgetAnchor 的说明）。
                     case WindowAction.BackToDesktop:
+                        ForgetAnchor(hwnd);
                         ShowDesktop();
                         break;
                     case WindowAction.Minimize:
+                        ForgetAnchor(hwnd);
                         MinimizeWindow(hwnd);
                         break;
                     case WindowAction.Maximize:
+                        ForgetAnchor(hwnd);
                         MaximizeWindow(hwnd);
                         break;
                     case WindowAction.CloseWindow:
+                        ForgetAnchor(hwnd);
                         CloseWindow(hwnd);
                         break;
                     // 窗口居中：不改尺寸，只把窗口的可见部分挪到当前显示器工作区中心。
@@ -351,22 +357,30 @@ namespace WinLoop.SystemIntegration
         // ==================== 尺寸类动作的"开关语义" ====================
         //
         // 需求（2026-10-21 用户提出）：涉及窗口尺寸修改的动作（左半屏、左三分之二屏
-        // 等），第一次按当前逻辑触发；对同一个窗口再次选择**同一个菜单**时，
+        // 等），第一次按当前逻辑触发；**紧接着**再次选择**同一个菜单**时，
         // 还原窗口原来的尺寸与位置。
         //
-        // 按 (动作, 窗口句柄) 双键存锚点：左半屏记左半屏的原点，三分之二屏记
-        // 三分之二屏的原点，互不打扰 —— "同一个菜单"才是还原条件，换了菜单就是
-        // 那个新菜单的第一次，照常 snap。
+        // ⚠️ "紧接着"这三个字是关键（2026-12-04 用户报 bug 后补）。旧实现按
+        // (动作, 窗口句柄) 双键长期保留锚点，于是「右半屏 → 左上 1/4 → 右半屏」
+        // 第三步会命中第一步留下的锚点，把窗口还原成居中 —— 但用户此时并没有
+        // 连续选择同一个菜单，期望的是重新执行右半屏。
+        //
+        // 现在的规则：
+        //   · 锚点按**窗口句柄**单键存，锚点里记下"是哪个动作存下的"；
+        //   · 再次触发时动作不匹配 → 视为过期，丢弃并重新存档（= 当作第一次）；
+        //   · 非开关类动作（最小化/最大化/关闭/回到桌面）执行后也作废该窗口的锚点，
+        //     避免「右半屏 → 最小化 → 右半屏」被误判成连续选择。
         //
         // ⚠️ 为什么必须存进程号：HWND 会被系统回收复用。窗口 A 关闭后，新开的
         // 窗口 B 可能拿到同一个句柄。只比句柄会把 B 的第一次触发误判成"还原"，
         // 把 B 跳到 A 生前的矩形去。带上进程号 + IsWindow 双校验才分得清。
         private readonly object _anchorLock = new object();
-        private readonly Dictionary<(WindowAction Action, IntPtr HWnd), SnapAnchor> _snapAnchors =
-            new Dictionary<(WindowAction, IntPtr), SnapAnchor>();
+        private readonly Dictionary<IntPtr, SnapAnchor> _snapAnchors = new Dictionary<IntPtr, SnapAnchor>();
 
         private sealed class SnapAnchor
         {
+            /// <summary>存档时是哪个动作触发的。动作不匹配即视为过期（见上方规则）。</summary>
+            public WindowAction Action;
             public int Left;
             public int Top;
             public int Right;
@@ -384,8 +398,8 @@ namespace WinLoop.SystemIntegration
 
         /// <summary>
         /// 尺寸类动作的统一入口：
-        ///   第一次触发 → 先把当前窗口矩形存档，再走原 snap 逻辑；
-        ///   第二次触发 → 还原存档矩形并清档（第三次再 snap，如此往复）。
+        ///   连续第二次触发同一动作 → 还原存档矩形并清档；
+        ///   其余情况（首次、或中间做过别的动作）→ 存档当前矩形后执行 snap。
         /// </summary>
         /// <param name="snap">原 snap 逻辑（SetWindowToHalf / Quadrant / TwoThirds）</param>
         private void ExecuteSnapToggle(WindowAction action, IntPtr hwnd, Action<IntPtr> snap)
@@ -418,15 +432,21 @@ namespace WinLoop.SystemIntegration
             {
                 PruneDeadAnchors();
 
-                var key = (action, hwnd);
-                if (_snapAnchors.TryGetValue(key, out var hit))
+                if (_snapAnchors.TryGetValue(hwnd, out var hit) && hit.Action == action)
                 {
-                    _snapAnchors.Remove(key);
+                    // 上一次就是同一个动作 → 开关语义，还原并清档
+                    _snapAnchors.Remove(hwnd);
                     anchor = hit;
                     restore = true;
                 }
                 else
                 {
+                    // 走到这里有两种情况：
+                    //   ① 该窗口没有锚点（首次）；
+                    //   ② 有锚点但属于**别的动作**（中间选过别的菜单）——
+                    //      按"紧接着"的规则它已经过期，先丢弃，本次重新存档。
+                    _snapAnchors.Remove(hwnd);
+
                     // ⚠️ 必须在 SW_RESTORE **之前**取 placement：SW_RESTORE 会把
                     // showCmd 从"最大化/最小化"改写成普通态，之后再取就录不到
                     // 用户原本的窗口状态了（本次 bug 的根因）。
@@ -448,8 +468,9 @@ namespace WinLoop.SystemIntegration
                     if (GetWindowRect(hwnd, out RECT r))
                     {
                         GetWindowThreadProcessId(hwnd, out uint pid);
-                        _snapAnchors[key] = new SnapAnchor
+                        _snapAnchors[hwnd] = new SnapAnchor
                         {
+                            Action = action,
                             Left = r.Left,
                             Top = r.Top,
                             Right = r.Right,
@@ -508,14 +529,30 @@ namespace WinLoop.SystemIntegration
         {
             if (_snapAnchors.Count == 0) return;
 
-            var dead = new List<(WindowAction, IntPtr)>();
+            var dead = new List<IntPtr>();
             foreach (var kv in _snapAnchors)
             {
-                if (!IsWindow(kv.Key.HWnd)) { dead.Add(kv.Key); continue; }
-                GetWindowThreadProcessId(kv.Key.HWnd, out uint pid);
+                if (!IsWindow(kv.Key)) { dead.Add(kv.Key); continue; }
+                GetWindowThreadProcessId(kv.Key, out uint pid);
                 if (pid != kv.Value.ProcessId) dead.Add(kv.Key);
             }
             foreach (var k in dead) _snapAnchors.Remove(k);
+        }
+
+        /// <summary>
+        /// 作废某窗口的存档锚点。
+        ///
+        /// 供**非开关类**动作（最小化/最大化/关闭/回到桌面）调用：这些动作一旦执行，
+        /// 「上一次选的是哪个菜单」这条连续性就断了，之后再选尺寸类菜单必须按
+        /// 首次处理。否则「右半屏 → 最小化 → 右半屏」会被误判成连续选择而弹出还原。
+        /// </summary>
+        private void ForgetAnchor(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return;
+            lock (_anchorLock)
+            {
+                _snapAnchors.Remove(hwnd);
+            }
         }
 
         /// <summary>
@@ -913,13 +950,30 @@ namespace WinLoop.SystemIntegration
             // 当前窗口矩形（WindowRect）。执行到这里时调用方已 SW_RESTORE 过，
             // 不会拿到最大化态的临时满屏矩形。
             if (!GetWindowRect(hwnd, out RECT r)) return;
-            int width = r.Right - r.Left;
-            int height = r.Bottom - r.Top;
+            int outerWidth = r.Right - r.Left;
+            int outerHeight = r.Bottom - r.Top;
+
+            // ⚠️ 坐标系陷阱：`MoveWindowCompensated` 的参数是**可见尺寸**，
+            // 而 `GetWindowRect` 给的是**外框尺寸**，两者差一圈不可见边框
+            // （Win10/11 上约左右各 7px、下 7px）。直接把外框尺寸当可见尺寸传进去，
+            // 补偿会再加一圈边框 —— 窗口每进一次「居中」态就"长大"一圈
+            // （2026-12-04 自检抓到：1294x1039 → 1308x1046，正好一圈边框）。
+            // 这里先把外框换算成可见尺寸，补偿后再回到原外框尺寸。
+            GetWindowFrameOffset(hwnd, out int fLeft, out int fTop, out int fRight, out int fBottom);
+
+            int width = outerWidth - fLeft - fRight;
+            int height = outerHeight - fTop - fBottom;
+            if (width <= 0 || height <= 0)
+            {
+                // DWM 不可用（补偿量全 0）或数据异常：退回原始外框尺寸
+                width = outerWidth;
+                height = outerHeight;
+            }
 
             GetWorkArea(hwnd, out int waLeft, out int waTop, out int waWidth, out int waHeight);
 
-            // 工作区中心减去半个窗口 = 左上角目标。整数除法向零取整无妨，
-            // 奇数尺寸时偏 1px 肉眼不可见。
+            // 工作区中心减去半个**可见**尺寸 = 可见部分的左上角目标。
+            // 整数除法向零取整无妨，奇数尺寸时偏 1px 肉眼不可见。
             int x = waLeft + (waWidth - width) / 2;
             int y = waTop + (waHeight - height) / 2;
 

@@ -3054,6 +3054,51 @@ namespace WinLoop.UI
                 }
                 W("PASS: 不同菜单（左三分之二屏）按首次逻辑 snap，不误触发还原");
 
+                // ---- A → B → A：第三段必须重新 snap，不能命中 A 的旧锚点 ----
+                // 用户实测 bug（2026-12-04）：设置「左上 = 左 1/4」「右 = 右半屏」，
+                // 依次选 右半屏 → 左上 1/4 → 右半屏，第三步把窗口**还原成了居中** ——
+                // 因为旧实现按 (动作, 句柄) 长期保留锚点，第三步命中了第一步的存档。
+                // 正确行为：只有**紧接着**再次选同一个菜单才是还原。
+                WindowManagementService.TryGetWindowRect(hwnd, out int lAB, out int tAB, out int rAB, out int bAB);
+
+                svc.ExecuteAction(leftHalf, hwnd);          // A：左半屏（首次）
+                if (!WaitForRect(hwnd, 2000, (l, t, r, b) => (l, t, r, b) != (lAB, tAB, rAB, bAB)))
+                {
+                    W("FAIL: A→B→A 起点：左半屏未执行 snap");
+                    fail++;
+                    return;
+                }
+                WindowManagementService.TryGetWindowRect(hwnd, out int lA, out int tA, out int rA, out int bA);
+
+                svc.ExecuteAction(leftTwoThirds, hwnd);     // B：换个菜单
+                if (!WaitForRect(hwnd, 2000, (l, t, r, b) => (l, t, r, b) != (lA, tA, rA, bA)))
+                {
+                    W("FAIL: A→B→A 中段：左三分之二屏未执行 snap");
+                    fail++;
+                    return;
+                }
+
+                svc.ExecuteAction(leftHalf, hwnd);          // A：再次左半屏 → 应重新 snap
+                if (!WaitForRect(hwnd, 2000, (l, t, r, b) => (l, t, r, b) == (lA, tA, rA, bA)))
+                {
+                    WindowManagementService.TryGetWindowRect(hwnd, out int lX, out int tX, out int rX, out int bX);
+                    W($"FAIL: A→B→A 第三段被误判成还原：期望重新 snap 到 {RectStr(lA, tA, rA, bA)}，" +
+                      $"实际 {RectStr(lX, tX, rX, bX)}");
+                    fail++;
+                    return;
+                }
+                W("PASS: A→B→A 第三段重新 snap（不复用 A 的旧锚点）");
+
+                // ---- 紧接同动作仍应还原：A 之后立刻再选 A ----
+                svc.ExecuteAction(leftHalf, hwnd);          // 连续第二次 → 还原到 B 的矩形
+                if (!WaitForRect(hwnd, 2000, (l, t, r, b) => (l, t, r, b) != (lA, tA, rA, bA)))
+                {
+                    W("FAIL: A→B→A→A 第四段未还原（连续两次同一菜单应触发还原）");
+                    fail++;
+                    return;
+                }
+                W("PASS: A→B→A→A 第四段还原（连续选择同一菜单仍生效）");
+
                 // ---- 原状态最大化：snap 后再还原必须回到最大化态 ----
                 // 用户实测 bug：窗口先最大化，第一次触发右三分之二屏成功，
                 // 再次触发只回到"最大化前的普通态矩形"，最大化状态丢了。
