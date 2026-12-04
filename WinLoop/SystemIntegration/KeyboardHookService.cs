@@ -15,6 +15,7 @@ namespace WinLoop.SystemIntegration
         private IntPtr _hookId = IntPtr.Zero;
         private LowLevelKeyboardProc _proc;
         private Thread _hookThread;
+        private uint _hookThreadId;
         private bool _disposed;
         private volatile bool _isTargetDown;
         private volatile bool _isEscDown;
@@ -63,6 +64,15 @@ namespace WinLoop.SystemIntegration
         [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)]
         private static extern IntPtr GetModuleHandle(string lpModuleName);
 
+        [DllImport("kernel32.dll")]
+        private static extern uint GetCurrentThreadId();
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool PostThreadMessage(uint idThread, int msg, IntPtr wParam, IntPtr lParam);
+
+        private const int WM_QUIT = 0x0012;
+
         public KeyboardHookService()
         {
             _proc = HookCallback;
@@ -79,6 +89,7 @@ namespace WinLoop.SystemIntegration
             {
                 try
                 {
+                    _hookThreadId = GetCurrentThreadId();
                     using (var curProcess = Process.GetCurrentProcess())
                     using (var curModule = curProcess.MainModule)
                     {
@@ -100,16 +111,18 @@ namespace WinLoop.SystemIntegration
                 }
                 finally
                 {
-                    if (_hookId != IntPtr.Zero)
+                    var hook = Interlocked.Exchange(ref _hookId, IntPtr.Zero);
+                    if (hook != IntPtr.Zero)
                     {
-                        UnhookWindowsHookEx(_hookId);
-                        _hookId = IntPtr.Zero;
+                        UnhookWindowsHookEx(hook);
                     }
+                    _hookThreadId = 0;
                 }
             })
             {
                 IsBackground = true,
-                Priority = ThreadPriority.Highest,
+                // 与鼠标钩子同理：钩子要"快"，不要"抢"。Highest 会让 UI 线程更难调度。
+                Priority = ThreadPriority.AboveNormal,
                 Name = "KeyboardHook线程"
             };
 
@@ -118,16 +131,25 @@ namespace WinLoop.SystemIntegration
 
         public void Stop()
         {
-            if (_hookThread != null && _hookThread.IsAlive)
+            var thread = _hookThread;
+            _hookThread = null;
+
+            if (thread != null && thread.IsAlive)
             {
-                System.Windows.Forms.Application.ExitThread();
-                _hookThread.Join(1000);
+                // 同 MouseHookService：Application.ExitThread() 是给**当前线程**投 WM_QUIT，
+                // 停不掉钩子线程，还会连带关掉主消息循环。这里定向投给钩子线程。
+                uint tid = _hookThreadId;
+                if (tid != 0)
+                {
+                    PostThreadMessage(tid, WM_QUIT, IntPtr.Zero, IntPtr.Zero);
+                }
+                thread.Join(1000);
             }
 
-            if (_hookId != IntPtr.Zero)
+            var hook = Interlocked.Exchange(ref _hookId, IntPtr.Zero);
+            if (hook != IntPtr.Zero)
             {
-                UnhookWindowsHookEx(_hookId);
-                _hookId = IntPtr.Zero;
+                UnhookWindowsHookEx(hook);
             }
         }
 

@@ -7,9 +7,10 @@
         Topmost="True"
         ShowInTaskbar="False"
         ResizeMode="NoResize"
+        WindowStartupLocation="Manual"
+        ShowActivated="False"
         Left="0" Top="0"
-        Width="{x:Static SystemParameters.PrimaryScreenWidth}"
-        Height="{x:Static SystemParameters.PrimaryScreenHeight}">
+        Width="200" Height="200">
     <Canvas Name="OverlayCanvas" Background="#01FFFFFF">
         <!-- 菜单将动态添加到这里 -->
     </Canvas>

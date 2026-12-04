@@ -5,6 +5,7 @@ using System.Data;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Diagnostics;
@@ -28,6 +29,25 @@ namespace WinLoop
         private SystemIntegration.KeyboardHookService _keyboardHookService;
         private UI.XuanKongSiOverlayWindow _xuanKongSiOverlayWindow;
         private XuanKongSiConfig _xuanKongSiConfig;
+
+        // ---------- 日志：单写入器 + 缓冲 + 轮转 ----------
+        // 旧实现每次 Log 都 new StreamWriter 做一遍完整的开/关文件，且没有任何同步：
+        //   · 钩子线程每秒可能写十几次 → 全部变成系统级鼠标延迟；
+        //   · UI 线程与钩子线程同时写 → 后到的那个抛 IOException 被吞掉，日志静默丢失。
+        private static readonly object _logLock = new object();
+        private static StreamWriter _logWriter;
+        private static long _logBytes;
+        private const long LogMaxBytes = 2 * 1024 * 1024;
+
+        // ---------- 鼠标移动合并 ----------
+        // 高回报率鼠标（1000~8000Hz）按住中键时，钩子每秒能推送上千次移动。
+        // 每次一个 BeginInvoke 会把 UI 队列打满，所以最多只保留一个在途更新。
+        private long _lastMovePacked;      // x 在高 32 位、y 在低 32 位，整体原子发布
+        private int _movePending;
+
+        // ---------- 窗口动作串行闸门 ----------
+        // 动作已移到线程池执行，但仍保证同一时刻只跑一个，避免两次快速手势互相踩。
+        private readonly SemaphoreSlim _actionGate = new SemaphoreSlim(1, 1);
 
         /// <summary>
         /// 设置窗口的单例引用。托盘双击连点、右键菜单反复点「打开设置」都走
@@ -307,6 +327,7 @@ namespace WinLoop
                 // 系统分屏修饰键要在拿到 config 之后才能推（服务先构造、再注入配置）
                 _windowManagementService.SystemSnapModifierKey = config.SystemSnapModifier;
                 _mouseHookService.TriggerDelayMs = config.TriggerDelay;
+                _mouseHookService.SuppressMiddleClick = config.SuppressMiddleClick;
                 _xuanKongSiConfig = config.XuanKongSi ?? new XuanKongSiConfig();
                 config.XuanKongSi = _xuanKongSiConfig;
                 _keyboardHookService.HoldDelayMs = _xuanKongSiConfig.HoldDurationMs;
@@ -323,6 +344,7 @@ namespace WinLoop
                 _mouseHookService.MiddleButtonTriggered += OnMiddleButtonTriggered;
                 _mouseHookService.MiddleButtonReleased += OnMiddleButtonReleased;
                 _mouseHookService.MouseMoved += OnGlobalMouseMoved;
+                _mouseHookService.LeftButtonDown += OnGlobalLeftButtonDown;
                 _keyboardHookService.HotkeyTriggered += OnXuanKongSiTriggered;
                 _keyboardHookService.EscapePressed += OnXuanKongSiEscape;
 
@@ -346,35 +368,88 @@ namespace WinLoop
 
         private void OnMiddleButtonTriggered(Point position)
         {
+            // ⚠️ 本方法由钩子服务的延时定时器（线程池）调用，只允许"投递"。
+            //    这里若用 Dispatcher.Invoke 同步等 UI 线程，钩子线程就会卡住，
+            //    而钩子线程一卡，全系统的鼠标输入都要排队 —— 这正是用户报告的
+            //    "按住中键后鼠标无响应"。
             try
             {
-                // 确保在 UI 线程中执行
-                Dispatcher.Invoke(() =>
-                {
-                    Log($"Middle button triggered at {position}");
-                    
-                    // 每次都关闭旧窗口并创建新窗口，彻底避免闪烁
-                    if (_menuOverlayWindow != null)
-                    {
-                        Log("Closing old MenuOverlayWindow");
-                        _menuOverlayWindow.ActionSelected -= OnActionSelected;
-                        _menuOverlayWindow.Close();
-                        _menuOverlayWindow = null;
-                    }
-                    
-                    Log("Creating new MenuOverlayWindow");
-                    _menuOverlayWindow = new UI.MenuOverlayWindow();
-                    _menuOverlayWindow.ActionSelected += OnActionSelected;
-                    Log("MenuOverlayWindow created and event subscribed");
+                var dispatcher = Dispatcher;
+                if (dispatcher == null || dispatcher.HasShutdownStarted) return;
 
-                    Log($"Calling ShowAt({position.X}, {position.Y})");
-                    _menuOverlayWindow.ShowAt(position);
-                    Log("ShowAt completed");
-                });
+                dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Normal, new Action(() =>
+                {
+                    try
+                    {
+                        ShowMenuAt(position);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log($"ShowMenuAt error: {ex.Message}\n{ex.StackTrace}");
+                        AbortMenuOverlay();
+                    }
+                }));
             }
             catch (Exception ex)
             {
-                Log($"OnMiddleButtonTriggered error: {ex.Message}\n{ex.StackTrace}");
+                Log($"OnMiddleButtonTriggered error: {ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// 在 UI 线程上真正弹出菜单。抽出来是为了让异常兜底一处收口：
+        /// 一旦 ShowAt 中途失败，必须把已经显示/已捕获鼠标的窗口收干净，
+        /// 否则会留下一个透明全屏窗口吞掉所有点击（症状也是"鼠标没反应"）。
+        /// </summary>
+        private void ShowMenuAt(Point position)
+        {
+            // 触发延时到期时用户可能已经松手：松手事件走的是另一条线程，
+            // 若此时仍弹出菜单，就没有后续的 UP 来关闭它 —— 菜单会一直挂着。
+            if (_mouseHookService != null && !_mouseHookService.IsMiddleButtonDown)
+            {
+                LogVerbose("Skip showing menu: middle button already released");
+                return;
+            }
+
+            var hookErrors = _mouseHookService?.DrainHookErrors();
+            if (!string.IsNullOrEmpty(hookErrors))
+            {
+                Log(hookErrors);
+            }
+
+            // 复用窗口：旧实现每次触发都 Close 掉再 new 一个，
+            // 等于每次手势都重建一次 Window + HWND + 整棵树。
+            var win = _menuOverlayWindow;
+            if (win == null || !win.IsLoaded)
+            {
+                win = new UI.MenuOverlayWindow();
+                _menuOverlayWindow = win;
+                win.ActionSelected += OnActionSelected;
+                win.Closed += (s, e) =>
+                {
+                    if (ReferenceEquals(_menuOverlayWindow, s)) _menuOverlayWindow = null;
+                };
+            }
+
+            win.ShowAt(position);
+        }
+
+        private void AbortMenuOverlay()
+        {
+            var win = _menuOverlayWindow;
+            _menuOverlayWindow = null;
+            if (win == null) return;
+
+            try
+            {
+                win.ForceCleanup();
+                // 必须真的关掉：只丢引用会留下一个隐藏但存活的 Window，
+                // 它仍是最顶层窗口，且会让 ShutdownMode 的计算变得不可预期。
+                win.Close();
+            }
+            catch (Exception ex)
+            {
+                Log($"AbortMenuOverlay error: {ex.Message}");
             }
         }
 
@@ -382,22 +457,32 @@ namespace WinLoop
         {
             try
             {
-                // 确保在 UI 线程中执行
-                Dispatcher.Invoke(() =>
+                var dispatcher = Dispatcher;
+                if (dispatcher == null || dispatcher.HasShutdownStarted) return;
+
+                // 同样只允许投递：这里原先用 Dispatcher.Invoke 同步等 UI，
+                // 而 UI 线程当时正卡在 HideAnimated 的 Wait(200) 里 —— 两处叠加，
+                // 一次松手就能冻结鼠标 200ms 以上。
+                dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Normal, new Action(() =>
                 {
-                    Log($"Middle button released, _menuOverlayWindow={_menuOverlayWindow != null}, IsVisible={_menuOverlayWindow?.IsVisible}");
-                    
-                    if (_menuOverlayWindow != null && _menuOverlayWindow.IsVisible)
+                    try
                     {
-                        Log("Calling ExecuteAction");
-                        _menuOverlayWindow.ExecuteAction();
-                        Log("ExecuteAction completed");
+                        var win = _menuOverlayWindow;
+                        if (win != null && win.IsVisible)
+                        {
+                            win.ExecuteAction();
+                        }
+                        else
+                        {
+                            LogVerbose("Release: no visible menu window");
+                        }
                     }
-                    else
+                    catch (Exception ex)
                     {
-                        Log("Skipping ExecuteAction: window not visible");
+                        Log($"ExecuteAction error: {ex.Message}\n{ex.StackTrace}");
+                        AbortMenuOverlay();
                     }
-                });
+                }));
             }
             catch (Exception ex)
             {
@@ -409,7 +494,9 @@ namespace WinLoop
         {
             try
             {
-                Dispatcher.Invoke(() =>
+                // ⚠️ 本方法由键盘钩子线程调用：只能投递，不能同步等 UI 线程，
+                //    否则整块键盘输入都会跟着卡（与鼠标中键那条链是同一个错误）。
+                Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Normal, new Action(() =>
                 {
                     if (_xuanKongSiConfig?.Enabled != true)
                     {
@@ -439,7 +526,7 @@ namespace WinLoop
                     };
 
                     _xuanKongSiOverlayWindow.ShowLayout(showCfg);
-                });
+                }));
             }
             catch (Exception ex)
             {
@@ -451,13 +538,13 @@ namespace WinLoop
         {
             try
             {
-                Dispatcher.Invoke(() =>
+                Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Normal, new Action(() =>
                 {
                     if (_xuanKongSiOverlayWindow != null && _xuanKongSiOverlayWindow.IsVisible)
                     {
                         HideXuanKongSiOverlay();
                     }
-                });
+                }));
             }
             catch (Exception ex)
             {
@@ -490,7 +577,9 @@ namespace WinLoop
         {
             try
             {
-                Dispatcher.Invoke(() =>
+                // 目前未订阅（隐藏走 ESC 与 OnXuanKongSiEscape），保留但同样只投递：
+                // 万一将来接到钩子线程上，也不会把键盘输入拖住。
+                Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Normal, new Action(() =>
                 {
                     var win = _xuanKongSiOverlayWindow;
                     if (win == null) return;
@@ -509,7 +598,7 @@ namespace WinLoop
                     };
 
                     win.HideOverlayAnimated();
-                });
+                }));
             }
             catch (Exception ex)
             {
@@ -525,7 +614,31 @@ namespace WinLoop
                 // 菜单弹出后前台窗口可能已变成菜单自身或别的窗口，实时取值会打错对象。
                 IntPtr target = _mouseHookService?.TargetWindow ?? IntPtr.Zero;
                 Log($"Action selected: {action}, target window: {target}");
-                _windowManagementService?.ExecuteAction(action, target);
+
+                var service = _windowManagementService;
+                if (service == null) return;
+
+                // ⚠️ 窗口操作全是跨进程 Win32 调用，与 UI 线程毫无关系，必须挪到线程池：
+                //    · ShowWindow 是同步的，目标程序忙时会一直等；
+                //    · ExecuteSystemSnap 里有 Thread.Sleep(110) × n。
+                //    旧实现在 UI 线程上跑这些，而钩子线程当时又用 Dispatcher.Invoke
+                //    等 UI 线程 —— 一条链下来就是每次手势冻结数百毫秒到数秒。
+                Task.Run(() =>
+                {
+                    _actionGate.Wait();
+                    try
+                    {
+                        service.ExecuteAction(action, target);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log($"ExecuteAction error: {ex.Message}");
+                    }
+                    finally
+                    {
+                        _actionGate.Release();
+                    }
+                });
             }
             catch (Exception ex)
             {
@@ -534,39 +647,95 @@ namespace WinLoop
         }
 
         /// <summary>
+        /// 按住中键期间的左键 = 取消本次手势。
+        ///
+        /// 走全局钩子而不是依赖 WPF 的窗口内事件：覆盖层现在不抢前台，
+        /// 能否收到 WPF 鼠标事件取决于 Mouse.Capture 是否真的生效；
+        /// 而钩子本来就能看到每一次左键，这条路径是确定可用的。
+        /// </summary>
+        private void OnGlobalLeftButtonDown(Point position)
+        {
+            try
+            {
+                var dispatcher = Dispatcher;
+                if (dispatcher == null || dispatcher.HasShutdownStarted) return;
+
+                dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Normal, new Action(() =>
+                {
+                    try
+                    {
+                        var win = _menuOverlayWindow;
+                        if (win != null && win.IsVisible)
+                        {
+                            win.Cancel();
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Log($"Cancel menu error: {ex.Message}");
+                    }
+                }));
+            }
+            catch { }
+        }
+
+        /// <summary>
         /// 全局鼠标移动（钩子推送）。仅在菜单可见时转发给菜单窗口更新高亮。
+        ///
+        /// ⚠️ 这条路径每秒可能被调用上千次（高回报率鼠标按住中键时），所以：
+        ///   1. 最多只保留**一个**在途的 UI 更新，中间的移动直接丢弃 ——
+        ///      反正只有最后一帧的位置有意义；
+        ///   2. 坐标用单个 long 打包后原子发布，避免 (x,y) 被分两次读写导致撕裂；
+        ///   3. 可见性判断放进 UI 线程，不在钩子线程读 WPF 对象的属性。
         /// </summary>
         private void OnGlobalMouseMoved(Point position)
         {
             try
             {
-                var overlay = _menuOverlayWindow;
-                if (overlay != null && overlay.IsVisible)
+                long packed = ((long)(int)position.X << 32) | (uint)(int)position.Y;
+                Volatile.Write(ref _lastMovePacked, packed);
+
+                // 已经有一个在途更新 → 直接丢弃本次（位置已被上面这行覆盖）
+                if (Interlocked.Exchange(ref _movePending, 1) == 1) return;
+
+                var dispatcher = Dispatcher;
+                if (dispatcher == null || dispatcher.HasShutdownStarted)
                 {
-                    // 钩子回调运行在钩子线程，需切回 UI 线程操作 WPF 元素
-                    overlay.Dispatcher.BeginInvoke(
-                        System.Windows.Threading.DispatcherPriority.Input,
-                        new Action(() =>
-                        {
-                            try
-                            {
-                                overlay.UpdateHighlightFromScreen(position);
-                            }
-                            catch { }
-                        }));
+                    Volatile.Write(ref _movePending, 0);
+                    return;
                 }
+
+                dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Input, new Action(() =>
+                {
+                    // 先清标志：清理期间新到的移动会再排一次，不会漏掉最后一帧
+                    Volatile.Write(ref _movePending, 0);
+
+                    try
+                    {
+                        var overlay = _menuOverlayWindow;
+                        if (overlay == null || !overlay.IsVisible) return;
+
+                        long p = Volatile.Read(ref _lastMovePacked);
+                        int x = (int)(p >> 32);
+                        int y = (int)(uint)(p & 0xFFFFFFFF);
+                        overlay.UpdateHighlightFromScreen(new Point(x, y));
+                    }
+                    catch { }
+                }));
             }
-            catch { }
+            catch
+            {
+                Volatile.Write(ref _movePending, 0);
+            }
         }
 
         protected override void OnExit(ExitEventArgs e)
         {
             try
             {
-                // 清理核心服务
-                _mouseHookService?.Stop();
+                // 清理核心服务：只调 Dispose（它内部会 Stop）。旧实现在这里
+                // Stop + Dispose 各调一遍，等于重复 Join 1000ms、重复 Unhook。
                 _mouseHookService?.Dispose();
-                _keyboardHookService?.Stop();
                 _keyboardHookService?.Dispose();
                 _menuOverlayWindow?.Close();
                 _xuanKongSiOverlayWindow?.Close();
@@ -584,6 +753,18 @@ namespace WinLoop
                 Log($"OnExit cleanup error: {ex.Message}");
             }
             base.OnExit(e);
+
+            // 进程退出前把日志句柄收掉，避免最后几行留在缓冲区
+            lock (_logLock)
+            {
+                try
+                {
+                    _logWriter?.Flush();
+                    _logWriter?.Dispose();
+                    _logWriter = null;
+                }
+                catch { }
+            }
         }
 
         private void OnDispatcherUnhandledException(object sender, System.Windows.Threading.DispatcherUnhandledExceptionEventArgs e)
@@ -599,34 +780,42 @@ namespace WinLoop
         }
 
         /// <summary>
-        /// 高亮判定的诊断日志开关（默认关闭）。
-        ///
-        /// 打开后每次高亮更新都会把「喂进判定的坐标 / 菜单中心 / 算出的扇区」写进日志，
-        /// 用于排查「某个方向的扇区在启动初期不触发」这类时序问题 ——
-        /// 这类问题的特征是判定本身没错，而是**喂进来的坐标**在特定时刻不对。
-        ///
-        /// 打开方式（二选一）：
+        /// 诊断日志总开关（默认关闭）。打开方式（二选一）：
         ///   - 程序目录放一个空文件 `diagnostic.flag`；
         ///   - 设环境变量 `WINLOOP_DIAGNOSTIC=1`。
-        /// 排查完请关掉：它会显著增大日志体积（每次鼠标移动写一行）。
+        ///
+        /// 打开后会额外写入：高亮判定过程、钩子回调耗时（&gt;3ms）、配置全文。
+        /// 排查完请关掉 —— 它会显著增大日志体积。
         /// </summary>
         public static bool DiagnosticHighlightLogging { get; private set; }
+
+        /// <summary>
+        /// 钩子回调耗时埋点（默认关闭）。
+        ///
+        /// 钩子回调是"全系统鼠标/键盘的必经之路"，它的耗时不看不知道：
+        /// 正常应在 50µs 以内，一旦某次超过 3ms，用户就会感觉到鼠标顿一下。
+        /// 打开后 <see cref="SystemIntegration.MouseHookService"/> 会统计并在超阈值时落一行日志。
+        ///
+        /// ⚠️ 注意它本身会让钩子多做一次日志写入，只在排查时开。
+        /// </summary>
+        public static bool DiagnosticHookLogging { get; private set; }
 
         private static void InitDiagnosticFlag()
         {
             try
             {
                 string baseDir = AppDomain.CurrentDomain.BaseDirectory;
-                if (!string.IsNullOrEmpty(baseDir) &&
-                    File.Exists(Path.Combine(baseDir, "diagnostic.flag")))
-                {
-                    DiagnosticHighlightLogging = true;
-                }
+                bool flagFile =
+                    !string.IsNullOrEmpty(baseDir) &&
+                    File.Exists(Path.Combine(baseDir, "diagnostic.flag"));
 
                 string env = Environment.GetEnvironmentVariable("WINLOOP_DIAGNOSTIC");
-                if (!string.IsNullOrEmpty(env) && env != "0")
+                bool envFlag = !string.IsNullOrEmpty(env) && env != "0";
+
+                if (flagFile || envFlag)
                 {
                     DiagnosticHighlightLogging = true;
+                    DiagnosticHookLogging = true;
                 }
             }
             catch
@@ -636,39 +825,125 @@ namespace WinLoop
 
             if (DiagnosticHighlightLogging)
             {
-                Log("Diagnostic highlight logging enabled");
+                Log("Diagnostic logging enabled (highlight + hook timing + verbose config)");
             }
         }
 
+        /// <summary>
+        /// 写日志。始终写入（用于错误与关键状态）。
+        ///
+        /// 实现要点（旧实现在这三点上都有问题）：
+        ///   1. **单写入器**：整进程只持有一个 StreamWriter，用 _logLock 串行化。
+        ///      旧实现每次 new StreamWriter(path, true)，两个线程并发写时后到的那个
+        ///      必然抛 IOException，然后被 catch 掉 —— 日志静默丢失。
+        ///   2. **不落每次 open/close**：文件常开，避免杀软实时扫描把每次写放大成几十毫秒。
+        ///   3. **轮转**：超过 2MB 滚成 log.txt.1，日志不会再无限增长。
+        ///
+        /// ⚠️ 仍然不要在钩子回调里调用它（会拿 _logLock）。钩子内部的信息走
+        ///    MouseHookService.DrainHookErrors / DiagnosticHookLogging。
+        /// </summary>
         public static void Log(string message)
+        {
+            WriteLog(message);
+        }
+
+        /// <summary>
+        /// 仅在诊断开关打开时写入。用于高频、低价值的流水日志
+        /// （高亮切换、配置全文、每次手势的分步打点等）。
+        /// </summary>
+        public static void LogVerbose(string message)
+        {
+            if (!DiagnosticHighlightLogging) return;
+            WriteLog(message);
+        }
+
+        private static void WriteLog(string message)
+        {
+            lock (_logLock)
+            {
+                try
+                {
+                    EnsureLogWriter();
+                    if (_logWriter == null) return;
+
+                    string line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {message}";
+                    _logWriter.WriteLine(line);
+
+                    // 只 Flush 到操作系统缓冲（不做 fsync）：崩溃后仍能拿到最后几行，
+                    // 但不会每次写都同步落盘。
+                    _logWriter.Flush();
+
+                    _logBytes += line.Length + 2;
+                    if (_logBytes >= LogMaxBytes)
+                    {
+                        RotateLog();
+                    }
+                }
+                catch
+                {
+                    // 写失败就丢弃本次日志并释放句柄，下次调用重新打开。
+                    // 绝不再往控制台写（WinExe 没有控制台，那一行本身也是噪音）。
+                    try
+                    {
+                        _logWriter?.Dispose();
+                    }
+                    catch { }
+                    _logWriter = null;
+                }
+            }
+        }
+
+        private static void EnsureLogWriter()
+        {
+            if (_logWriter != null) return;
+
+            if (string.IsNullOrEmpty(_logFilePath))
+            {
+                _logFilePath = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                    "WinLoop", "log.txt");
+            }
+
+            var dir = Path.GetDirectoryName(_logFilePath);
+            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            // FileShare.ReadWrite：允许外部工具（tail / 编辑器）在程序运行时读取日志。
+            var stream = new FileStream(_logFilePath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+            _logWriter = new StreamWriter(stream, new UTF8Encoding(false));
+            _logBytes = stream.Length;
+        }
+
+        private static void RotateLog()
         {
             try
             {
-                // 延迟初始化日志路径（在非 WPF 启动场景下也能工作，例如单元/工具调用）
-                if (string.IsNullOrEmpty(_logFilePath))
-                {
-                    try
-                    {
-                        _logFilePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "WinLoop", "log.txt");
-                        var dir = Path.GetDirectoryName(_logFilePath);
-                        if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
-                    }
-                    catch
-                    {
-                        // 如果初始化失败，保留 _logFilePath 为 null，稍后写入会被捕获
-                    }
-                }
-
-                using (StreamWriter writer = new StreamWriter(_logFilePath, true))
-                {
-                    writer.WriteLine($"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {message}");
-                }
+                _logWriter?.Dispose();
             }
-            catch (Exception ex)
+            catch { }
+            _logWriter = null;
+
+            try
             {
-                // 如果日志写入失败，尝试在控制台输出
-                Console.WriteLine($"Failed to write to log: {ex.Message}");
-                Console.WriteLine($"Original message: {message}");
+                string bak = _logFilePath + ".1";
+                if (File.Exists(bak)) File.Delete(bak);
+                if (File.Exists(_logFilePath)) File.Move(_logFilePath, bak);
+            }
+            catch
+            {
+                // 轮转失败不影响继续写（下一次 EnsureLogWriter 会接着往原文件追加）
+            }
+
+            _logBytes = 0;
+            try
+            {
+                EnsureLogWriter();
+            }
+            catch
+            {
+                _logWriter = null;
             }
         }
     }

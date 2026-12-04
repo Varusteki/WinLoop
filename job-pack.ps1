@@ -7,7 +7,7 @@
 
     用法：
         .\job-pack.ps1                 打包 + 打开产物目录
-        .\job-pack.ps1 -Version V0.3   覆盖版本前缀（默认 V0.2）
+        .\job-pack.ps1 -Version V1.2   覆盖版本前缀（默认 V1.1）
         .\job-pack.ps1 -NoZipFallback  找不到 ISCC 时直接失败（默认会降级出免安装 zip）
         .\job-pack.ps1 -NoClean        跳过长 bin/obj 清理（快速增量构建）
 
@@ -19,7 +19,7 @@
 #>
 
 param(
-    [string]$Version = "V0.2",
+    [string]$Version = "V1.1",
     [switch]$NoZipFallback,
     [switch]$NoClean
 )

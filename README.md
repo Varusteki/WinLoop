@@ -6,7 +6,7 @@
 
 适用于 Windows 平台的快捷窗口管理工具 - 按住鼠标中键，快速管理窗口！
 （本项目代码完全用AI编写）
-[![Version](https://img.shields.io/badge/version-0.2-blue.svg)](#)
+[![Version](https://img.shields.io/badge/version-1.1-blue.svg)](#)
 [![.NET](https://img.shields.io/badge/.NET%20Core-3.1-purple.svg)](https://dotnet.microsoft.com/)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-brightgreen.svg)](https://www.microsoft.com/windows)
 
@@ -64,11 +64,11 @@
 ## 🚀 快速开始
 
 ### 安装
-1. 下载最新安装包（`release/WinLoop_V0.2-YYYYMMDDHHMM.exe`）
+1. 下载最新安装包（`release/WinLoop_V1.1-YYYYMMDDHHMM.exe`）
 2. 安装并运行 `WinLoop`
 3. 程序将在系统托盘运行
 
-（可选）如果你需要免安装版本，可使用 `build/V0.2-YYYYMMDDHHMM/` 目录下的发布产物。
+（可选）如果你需要免安装版本，可使用 `build/V1.1-YYYYMMDDHHMM/` 目录下的发布产物。
 
 > 时间戳精度为**分钟**（`yyyyMMddHHmm`）——同一分钟内重复构建会复用同一目录。
 
@@ -119,12 +119,12 @@ dotnet build WinLoop\WinLoop.csproj -c Debug
 
 # 正式构建（产出可双击运行的 exe + 自动打开产物目录）
 .\job-build.ps1
-# 输出: ./build/V0.2-{yyyyMMddHHmm}/
+# 输出: ./build/V1.1-{yyyyMMddHHmm}/
 
 # 打包安装程序（需要 Inno Setup；找不到时降级出免安装 zip）
 .\job-pack.ps1
-# 输出: ./release/WinLoop_V0.2-{yyyyMMddHHmm}.exe
-#       找不到 ISCC 时降级为 ./release/WinLoop_V0.2-{yyyyMMddHHmm}_portable.zip
+# 输出: ./release/WinLoop_V1.1-{yyyyMMddHHmm}.exe
+#       找不到 ISCC 时降级为 ./release/WinLoop_V1.1-{yyyyMMddHHmm}_portable.zip
 ```
 
 > ⚠️ **打包前先清 `WinLoop\bin` 和 `WinLoop\obj`**，否则增量构建会把上一版
@@ -232,7 +232,30 @@ WinLoop/
 - [x] 悬空寺（XuanKongSi）覆盖层（图片 / Markdown 文字）
 - [x] 自定义悬空寺触发键（左右 Alt / 左右 Shift / 左右 Ctrl）
 
-### ✅ V0.2 (当前版本)
+### ✅ V1.1 (当前版本)
+
+**中键手势卡顿专项修复**（根因：低级鼠标钩子回调里做了同步阻塞操作）
+- [x] **钩子回调零阻塞**：事件派发由 `Dispatcher.Invoke` 改为 `BeginInvoke`，
+      钩子线程不再等待 UI 线程（此前会连带冻结全系统鼠标输入）
+- [x] **移除自我死锁**：菜单收起的 `tcs.Task.Wait(200)` 必然超时且空耗 200ms，
+      改为立即隐藏 + 异步淡出（仅取消路径带动画）
+- [x] **钩子内不再写日志**：原回调每次手势做 8~10 次文件打开/写/关闭，
+      改为内存计数、由 UI 侧取走；日志本身改为单写入器 + 缓冲 + 2MB 轮转
+- [x] **鼠标移动事件合并**：高回报率鼠标按住中键时不再打满 UI 消息队列
+- [x] **窗口与配置复用**：不再每次手势重建 Window / 重复读配置文件
+- [x] **覆盖层尺寸收敛**：由「铺满整个虚拟屏幕」改为「菜单外接矩形 + 余量」，
+      消除分层窗口每帧全屏上传的开销
+- [x] **覆盖层不抢前台**：改用非激活窗口 + 鼠标捕获（失败时自动回退），
+      目标应用不再失焦；左键取消改由全局钩子接管，不依赖捕获是否生效
+- [x] **定时器生命周期修正**：单实例复用 + 代次校验，松手后不会补弹菜单；
+      中键状态支持物理键态自愈
+- [x] **钩子线程停止修正**：`Application.ExitThread()` 改为 `PostThreadMessage(WM_QUIT)`
+      （原实现给当前线程投 WM_QUIT，既停不掉钩子线程又会关掉主消息循环）
+- [x] **新增诊断开关**：钩子回调耗时埋点（>3ms 记录），配合 `diagnostic.flag`
+- [x] **新增配置项** `SuppressMiddleClick`（默认关）：手势期间吞掉中键，
+      短点击自动补发
+
+### ✅ V0.2
 - [x] **目标窗口锁定**：中键按下瞬间锁定窗口，菜单弹出后不再误操作其它窗口
 - [x] **性能优化**：移除分屏时的 50ms 阻塞等待
 - [x] **多显示器 / 高 DPI 支持**：Per-Monitor V2 DPI 感知 + 物理像素坐标统一
@@ -254,7 +277,7 @@ WinLoop/
 - [x] **默认样式改为 Headshot**，设置页该项显示名由「八角星」改为 `Headshot`
 - [x] **构建脚本内置缓存清理**：不再需要手工删 `bin`/`obj`
 
-### 🔮 V0.3+ (未来)
+### 🔮 V1.2+ (未来)
 - [ ] 手势识别
 - [ ] 快捷键支持
 - [ ] 主题系统

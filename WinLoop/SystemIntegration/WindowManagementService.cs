@@ -399,7 +399,21 @@ namespace WinLoop.SystemIntegration
             bool restore;
             SnapAnchor anchor = null;
 
-            // 表操作才需要锁；真正动窗口（P/Invoke）放在锁外，避免长时间持锁。
+            // 表操作才需要锁。
+            //
+            // ⚠️ 历史注释曾写"真正动窗口（P/Invoke）放在锁外"，但实际代码里
+            //    GetWindowPlacement / ShowWindow / GetWindowRect 都在锁内 ——
+            //    这里按事实修正注释，而不是假装它是另一副样子。
+            //
+            //    现在这样是安全的，原因有两条：
+            //      ① 整个 ExecuteAction 由 App 派发到线程池，并受 _actionGate 串行化，
+            //         同一时刻只有一个动作在跑，锁基本无竞争；
+            //      ② 锁内的 ShowWindow 只在这一处（存档前的 SW_RESTORE），
+            //         它是"取原矩形"的前置条件，挪到锁外反而会把两个动作的
+            //         存档/还原交错在一起。
+            //
+            //    真正要避免的是"在 UI 线程上等跨进程窗口操作"——那件事已经由
+            //    App.OnActionSelected 的线程切换解决了。
             lock (_anchorLock)
             {
                 PruneDeadAnchors();

@@ -1,3 +1,4 @@
+using System;
 using System.IO;
 using System.Text.Json;
 using WinLoop.Models;
@@ -8,6 +9,18 @@ namespace WinLoop.Config
     {
         private readonly string _configPath;
 
+        // ---------- 配置文本缓存 ----------
+        // 每次弹出菜单都会读两遍配置（窗口构造 + ShowAt），而读文件 + 反序列化
+        // 都发生在 UI 线程上。这里按 (最后写入时间, 长度) 缓存**原始 JSON 文本**，
+        // 命中时只做一次反序列化（几十微秒），省掉磁盘 I/O。
+        //
+        // ⚠️ 只缓存文本、不缓存解析出来的对象：调用方（设置窗口）会直接修改
+        //    LoadConfig 的返回值，缓存共享实例会把"没保存的改动"泄漏到下一次菜单。
+        private static readonly object _cacheLock = new object();
+        private static string _cachedJson;
+        private static System.DateTime _cachedStamp;
+        private static long _cachedLength;
+
         public ConfigManager()
         {
             string appDataPath = System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData);
@@ -16,15 +29,64 @@ namespace WinLoop.Config
             _configPath = Path.Combine(appFolder, "config.json");
         }
 
+        /// <summary>
+        /// 读配置文本，带 (mtime, length) 缓存。文件不存在或读失败返回 null。
+        /// </summary>
+        private string ReadConfigText()
+        {
+            try
+            {
+                if (!File.Exists(_configPath)) return null;
+
+                var info = new FileInfo(_configPath);
+                System.DateTime stamp = info.LastWriteTimeUtc;
+                long length = info.Length;
+
+                lock (_cacheLock)
+                {
+                    if (_cachedJson != null && stamp == _cachedStamp && length == _cachedLength)
+                    {
+                        return _cachedJson;
+                    }
+                }
+
+                string json = File.ReadAllText(_configPath);
+
+                lock (_cacheLock)
+                {
+                    _cachedJson = json;
+                    _cachedStamp = stamp;
+                    _cachedLength = length;
+                }
+
+                return json;
+            }
+            catch (System.Exception ex)
+            {
+                App.Log("ReadConfigText error: " + ex.Message);
+                return null;
+            }
+        }
+
+        private static void InvalidateCache()
+        {
+            lock (_cacheLock)
+            {
+                _cachedJson = null;
+                _cachedStamp = default(DateTime);
+                _cachedLength = -1;
+            }
+        }
+
         public AppConfig LoadConfig()
         {
             try
             {
-                if (File.Exists(_configPath))
+                string json = ReadConfigText();
+                if (json != null)
                 {
-                    string json = File.ReadAllText(_configPath);
-                    App.Log($"Loading config from {_configPath}");
-                    App.Log(json);
+                    App.LogVerbose($"Loading config from {_configPath}");
+                    App.LogVerbose(json);
 
                     // 第一尝试以 DTO 反序列化（处理 ActionMapping 的字符串键）
                     try
@@ -41,6 +103,7 @@ namespace WinLoop.Config
                             cfg.AutoStart = dto.AutoStart;
                             cfg.MinimizeToTray = dto.MinimizeToTray;
                             cfg.TriggerDelay = dto.TriggerDelay;
+                            cfg.SuppressMiddleClick = dto.SuppressMiddleClick;
                             // 可空枚举：老配置 JSON 无此键 → null → 回落到 AppConfig
                             // 自己的默认值（左 Alt）。若这里直接收 0 值，老用户一升级
                             // 修饰键就变成"左 Shift"。
@@ -175,6 +238,7 @@ namespace WinLoop.Config
                     AutoStart = config.AutoStart,
                     MinimizeToTray = config.MinimizeToTray,
                     TriggerDelay = config.TriggerDelay,
+                    SuppressMiddleClick = config.SuppressMiddleClick,
                     SystemSnapModifier = config.SystemSnapModifier,
                     XuanKongSi = config.XuanKongSi,
                     // 落盘时一律写成当前单位版本：存进去的值就是 DIP 基准值，
@@ -189,8 +253,8 @@ namespace WinLoop.Config
                 }
 
                 string json = JsonSerializer.Serialize(dto, new JsonSerializerOptions { WriteIndented = true });
-                App.Log($"Saving config to {_configPath}");
-                App.Log(json);
+                App.LogVerbose($"Saving config to {_configPath}");
+                App.LogVerbose(json);
 
                 // 落盘前把「上一次的配置」留一份 .bak：配置大多是用户手工调出来的，
                 // 而这里是无条件覆盖，一旦被错误的值写坏就找不回来了。
@@ -209,6 +273,9 @@ namespace WinLoop.Config
                 }
 
                 File.WriteAllText(_configPath, json);
+
+                // 落盘后立刻让文本缓存失效：否则紧接着的 LoadConfig 会命中旧文本。
+                InvalidateCache();
             }
             catch (System.Exception ex)
             {
@@ -258,6 +325,12 @@ namespace WinLoop.Config
         public bool AutoStart { get; set; }
         public bool MinimizeToTray { get; set; }
         public int TriggerDelay { get; set; }
+
+        /// <summary>
+        /// 手势期间是否吞掉中键（默认 false）。老配置没有此键 → 反序列化为 false，
+        /// 行为与旧版完全一致。
+        /// </summary>
+        public bool SuppressMiddleClick { get; set; }
 
         /// <summary>
         /// 系统分屏修饰键。**可空**：老 config.json 没有这个键，反序列化为 null，

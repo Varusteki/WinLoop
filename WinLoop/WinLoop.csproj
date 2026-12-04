@@ -5,6 +5,10 @@
     <TargetFramework>netcoreapp3.1</TargetFramework>
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
+    <!-- 程序集版本：与发布版本前缀保持一致（V1.1 → 1.1.0）。
+         发布脚本按日期拼产物名（V0.3-yyyyMMddHHmm），这里的版本号不参与命名，
+         只用于 exe/dll 的文件属性（右键属性 → 详细信息）。 -->
+    <Version>1.1.0</Version>
     <!-- Per-Monitor V2 DPI 感知：修复 125%/150% 缩放下的坐标错位 -->
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>

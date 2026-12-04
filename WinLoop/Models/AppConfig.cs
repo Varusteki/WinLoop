@@ -61,6 +61,19 @@ namespace WinLoop.Models
         public int TriggerDelay { get; set; } = 200;
 
         /// <summary>
+        /// 手势期间是否吞掉中键事件（默认关）。
+        ///
+        /// 关闭（默认）：中键照常传给目标程序 —— 浏览器会启动"中键自动滚动"，
+        /// 与菜单叠加；但用户没有任何行为变化，风险最低。
+        /// 打开：按下即拦截，目标程序完全收不到这次中键；
+        /// 若在 TriggerDelay 内就松开（= 用户只想普通点一下中键），
+        /// 由 <c>MouseHookService</c> 补发一次真实中键点击。
+        ///
+        /// 之所以默认关：它是行为变更，不是 bug 修复，必须由用户显式选择。
+        /// </summary>
+        public bool SuppressMiddleClick { get; set; } = false;
+
+        /// <summary>
         /// 「系统分屏修饰键」：触发菜单执行动作时若按住该修饰键，且动作是
         /// 能被 Windows 系统分屏表达的选择（左/右半屏、四象限），
         /// 改为触发对应的系统分屏（Win+方向键），走系统原生的 snap 体验。

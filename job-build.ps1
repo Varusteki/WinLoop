@@ -7,7 +7,7 @@
 
     用法：
         .\job-build.ps1                 构建 + 打开产物目录
-        .\job-build.ps1 -Version V0.3   覆盖版本前缀（默认 V0.2）
+        .\job-build.ps1 -Version V1.2   覆盖版本前缀（默认 V1.1）
         .\job-build.ps1 -NoClean        跳过长 bin/obj 清理（快速增量构建）
 
     产物：.\build\<版本>\WinLoop.exe    稳定入口：.\build\latest\WinLoop.exe
@@ -18,7 +18,7 @@
 #>
 
 param(
-    [string]$Version = "V0.2",
+    [string]$Version = "V1.1",
     [switch]$NoClean
 )
 
