@@ -5,27 +5,37 @@
     <TargetFramework>netcoreapp3.1</TargetFramework>
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
-    <!-- 程序集版本：与发布版本前缀保持一致（V1.2.1 → 1.2.1）。
+    <!-- 程序集版本：与发布版本前缀保持一致（V1.3.0 → 1.3.0）。
          发布脚本按日期拼产物名（V0.3-yyyyMMddHHmm），这里的版本号不参与命名，
          只用于 exe/dll 的文件属性（右键属性 → 详细信息）。 -->
-    <Version>1.2.1</Version>
+    <Version>1.3.0</Version>
     <!-- Per-Monitor V2 DPI 感知：修复 125%/150% 缩放下的坐标错位 -->
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
 
-  <!-- 图标分两套（2026-09-20 最终形态）：
+  <!-- 图标分两套（2026-12-12 换标：圆环）：
        - appIcon.ico  → ApplicationIcon（exe 图标）+ App.xaml 的 AppIcon 资源
                         档位 16/20/24/32/40/48/64/96/128/256（10 档，覆盖 100%~400% 缩放）
        - trayIcon.ico → 托盘图标（WPF Resource）：App.xaml.cs 通过 pack URI 引用
                         档位 16/20/24/32/48（托盘实际只用这几档，多余档位白占体积）
 
-       两套**图形完全相同**（完整三层：圆环 + 八角星 + 骷髅）、**底色也相同**
-       （中蓝 #0F6CBD 圆角矩形铺满画布），只有尺寸档位不同。
-       底色为什么必须是「中等亮度饱和色」：图形本体只有黑(53%)/白(43%)/金(2%) 三色，
-       底色要同时与黑、白都拉开对比度，相对亮度 L 必须落在 [0.10, 0.30] ——
-       任何灰度色（含浅灰、深灰）天生不合格，只能满足一边。详见 make_icons.py 顶部注释。
+       两套**图形完全相同**、**底色也相同**（石墨 #2B2E35 圆角矩形），
+       只有「图形占底面的比例」不同：app 90% / 托盘 75%。
+       app 留 10% 边距是必须的 —— 圆形的环若撑满底面，会被 22% 的圆角切到四角。
 
-       两者由 Tools/IconGen 渲染、probe-out/icon/make_icons.py 合成。 -->
+       图形本体：**完整圆环 + 右上方一格（45°）填高亮色**，与软件的默认渲染逐项对齐：
+         · 环色 RingColor = #C0C0C0（银灰），高亮色 HighlightColor = #007AFF（亮蓝）
+         · 内外比 28/50 = 0.56，环厚 44% R（BasicRadialMenuConfig 默认值）
+         · 高亮格与环**紧贴**、内外径完全一致 —— BasicRadialMenu 就是在完整环带上
+           把一个 45° 扇区 Fill 成高亮色，没有缺口，也没有"浮起"的块
+       即产品本身（按住中键弹出的径向菜单，一个方向已被选中）。
+
+       配色取向：深底 + 亮环。浅色底（含历史的中蓝 #0F6CBD）会让浅色环与
+       浅色系统背景（资源管理器浅色主题）在四角处混在一起；深底则始终成立，
+       代价是贴在深色任务栏上时主要靠亮环辨识，而不是靠底块边界。
+
+       生成链路：docs/archive/icon-source/redesign_master.py（画图形 + 记底色）
+              → make_icons.py（加圆角底 + 分档打包）。改图标只动前者。 -->
   <PropertyGroup>
     <ApplicationIcon>Resources\appIcon.ico</ApplicationIcon>
   </PropertyGroup>
