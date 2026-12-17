@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Globalization;
 using System.IO;
 using System.Text;
@@ -183,7 +183,7 @@ namespace WinLoop.UI
             // ---- 7) 效果预览：必须是贴在设置窗口右侧界外的独立衍生窗口 ----
             CheckPreviewWindow(outDir, ref fail, W);
 
-            // ---- 8) 操作配置：三栏布局 + 折线引线 ----
+            // ---- 8) 操作配置：八向环形布局 + 放射短线 ----
             // 引线是纯绘制，做坏了不报错、界面也照开，只有几何断言兜得住。
             CheckOperationConfigLayout(outDir, ref fail, W);
 
@@ -605,7 +605,7 @@ namespace WinLoop.UI
         /// 正好就是默认值生效的那条路径。
         /// </summary>
         /// <summary>
-        /// 断言「操作配置」页的三栏布局与引线。
+        /// 断言「操作配置」页的八向环形布局与放射引线。
         ///
         /// 为什么值得钉：这一页从「左预览 + 右单个下拉框」改成了
         /// 「左列 4 行 + 中间菜单 + 右列 4 行 + 引线」。引线是**纯绘制** ——
@@ -621,10 +621,21 @@ namespace WinLoop.UI
         /// ⚠️ 引线是在布局完成后按 Background 优先级补画的，断言前必须多泵一轮 ——
         /// 只泵一次时引线还没画，下面的断言会全部误报 FAIL（真跑过一次）。
         /// </summary>
+        /// <summary>
+        /// 「操作配置」页的运行时自检（2026-12-17 第七轮：八向环形布局 / 方案 A）。
+        /// <para>
+        /// 布局契约：8 个紧凑选项框（外框 142×40，下拉框 132×34）按扇区方向环绕菜单，
+        /// 相对菜单中心的偏移依次为：位置1 (0,-160)、2 (+114,-114)、3 (+196,0)、4 (+114,+114)、
+        /// 5 (0,+160)、6 (-114,+114)、7 (-196,0)、8 (-114,-114)；框互不重叠、不侵入菜单可见区。
+        /// 引线契约：每条都是一段沿扇区放射方向、从锚点直达框边的直线（单段 LineSegment），
+        /// 角度与扇区中心一致、末端落在框边上、两两不相交；锚点仍贴可见外缘外 6px。
+        /// 这些断言替代了旧三栏/曲线版的几何检查，是这页唯一的正确性保障，别删。
+        /// </para>
+        /// </summary>
         private static void CheckOperationConfigLayout(string outDir, ref int fail, Action<string> W)
         {
             W("");
-            W("--- 操作配置：三栏布局 + 引线 ---");
+            W("--- 操作配置：八向环形布局 + 放射短线 ---");
 
             SettingsWindow w = null;
             try
@@ -642,14 +653,12 @@ namespace WinLoop.UI
                 var grid = FindByName(w, "OpLayoutGrid") as Grid;
                 var canvas = FindByName(w, "OpPreviewCanvas") as Canvas;
                 var layer = FindByName(w, "OpConnectorLayer") as Canvas;
-                var leftList = FindByName(w, "OpLeftList") as Panel;
-                var rightList = FindByName(w, "OpRightList") as Panel;
+                var stage = FindByName(w, "OpRingStage") as Canvas;
 
-                if (tabs == null || grid == null || canvas == null || layer == null
-                    || leftList == null || rightList == null)
+                if (tabs == null || grid == null || canvas == null || layer == null || stage == null)
                 {
-                    W("FAIL: 操作配置页的三栏控件缺失（需要 OpLayoutGrid / OpPreviewCanvas / "
-                      + "OpConnectorLayer / OpLeftList / OpRightList）");
+                    W("FAIL: 操作配置页的环形布局控件缺失（需要 OpLayoutGrid / OpRingStage / "
+                      + "OpPreviewCanvas / OpConnectorLayer）");
                     fail++;
                     return;
                 }
@@ -662,9 +671,6 @@ namespace WinLoop.UI
                 Pump();
                 w.UpdateLayout();
                 Pump();
-
-                // 注：操作配置页的截图放在下面的"四样式循环"里逐张出，
-                // 不在这里另拍一张 —— 那时样式还是配置里的旧值，与循环里的对不上。
 
                 // ---- ① 8 个选区行 + 8 个下拉框齐备且可见 ----
                 var rows = new Border[8];
@@ -841,86 +847,110 @@ namespace WinLoop.UI
                     }
                 }
 
-                // ---- ③ 菜单居中于左右两列之间 ----
-                var canvasRect = canvas.TransformToAncestor(grid)
-                    .TransformBounds(new Rect(0, 0, canvas.ActualWidth, canvas.ActualHeight));
-                var leftRect = leftList.TransformToAncestor(grid)
-                    .TransformBounds(new Rect(0, 0, leftList.ActualWidth, leftList.ActualHeight));
-                var rightRect = rightList.TransformToAncestor(grid)
-                    .TransformBounds(new Rect(0, 0, rightList.ActualWidth, rightList.ActualHeight));
+                // ---- ③ 环形舞台与菜单居中 ----
+                Func<FrameworkElement, Rect> rectInStage = el =>
+                    el.TransformToAncestor(stage).TransformBounds(new Rect(0, 0, el.ActualWidth, el.ActualHeight));
 
-                double canvasMid = (canvasRect.Left + canvasRect.Right) / 2.0;
-                double colMid = (leftRect.Right + rightRect.Left) / 2.0;
-                if (Math.Abs(canvasMid - colMid) < 1.0)
+                var canvasRect = rectInStage(canvas);
+                double cx = (canvasRect.Left + canvasRect.Right) / 2.0;
+                double cy = (canvasRect.Top + canvasRect.Bottom) / 2.0;
+                double stageCx = stage.ActualWidth / 2.0;
+                double stageCy = stage.ActualHeight / 2.0;
+                if (Math.Abs(cx - stageCx) <= 1.0 && Math.Abs(cy - stageCy) <= 1.0)
                 {
                     W(string.Format(CultureInfo.InvariantCulture,
-                        "PASS: 菜单居中于左右两列之间（画布中线 {0:0.#} = 两列中线 {1:0.#}）",
-                        canvasMid, colMid));
+                        "PASS: 菜单画布居中于环形舞台（画布中心 {0:0.#},{1:0.#} = 舞台中心 {2:0.#},{3:0.#}）",
+                        cx, cy, stageCx, stageCy));
                 }
                 else
                 {
                     W(string.Format(CultureInfo.InvariantCulture,
-                        "FAIL: 菜单未居中：画布中线 {0:0.#}，两列中线 {1:0.#}（差 {2:0.#}px）",
-                        canvasMid, colMid, canvasMid - colMid));
+                        "FAIL: 菜单画布未居中于舞台（画布中心 {0:0.#},{1:0.#}，舞台中心 {2:0.#},{3:0.#}）",
+                        cx, cy, stageCx, stageCy));
                     fail++;
                 }
 
-                // ---- ④ 左右分组：Position1~4 在右列、5~8 在左列 ----
-                int sideBad = 0;
-                string sideWhat = "";
+                // ---- ④ 八个选项框按方位环绕：位置偏移 + 互不重叠 + 不侵入菜单 ----
+                // 期望偏移（相对菜单中心，屏幕坐标 y 向下）：
+                //   P1 正上(0,-160)  P2 右上(+114,-114)  P3 正右(+196,0)  P4 右下(+114,+114)
+                //   P5 正下(0,+160)  P6 左下(-114,+114)  P7 正左(-196,0)  P8 左上(-114,-114)
+                var expectOff = new[]
+                {
+                    new Point(0, -160), new Point(114, -114), new Point(196, 0), new Point(114, 114),
+                    new Point(0, 160), new Point(-114, 114), new Point(-196, 0), new Point(-114, -114)
+                };
+                var rowRects = new Rect[8];
+                var boxRects = new Rect[8];
+                int posBad = 0;
+                string posWhat = "";
+                double maxPosErr = 0;
                 for (int i = 0; i < 8; i++)
                 {
-                    if (rows[i] == null || rows[i].ActualWidth <= 0.5) continue;
-
-                    var rr = rows[i].TransformToAncestor(grid)
-                        .TransformBounds(new Rect(0, 0, rows[i].ActualWidth, rows[i].ActualHeight));
-                    double mid = (rr.Left + rr.Right) / 2.0;
-
-                    bool expectRight = i < 4;
-                    bool isRight = mid > canvasRect.Right;
-                    bool isLeft = mid < canvasRect.Left;
-
-                    if (!(expectRight ? isRight : isLeft))
+                    if (rows[i] == null || rows[i].ActualWidth <= 0.5)
                     {
-                        sideBad++;
-                        if (sideBad == 1)
-                        {
-                            sideWhat = "位置" + (i + 1) + " 应在" + (expectRight ? "右" : "左")
-                                     + "列（行中线 " + mid.ToString("F0", CultureInfo.InvariantCulture)
-                                     + "，画布 " + canvasRect.Left.ToString("F0", CultureInfo.InvariantCulture)
-                                     + "~" + canvasRect.Right.ToString("F0", CultureInfo.InvariantCulture) + "）";
-                        }
+                        posBad++;
+                        if (posWhat.Length == 0) posWhat = "位置" + (i + 1) + " 行不可见";
+                        continue;
+                    }
+                    rowRects[i] = rectInStage(rows[i]);
+                    double rcx = (rowRects[i].Left + rowRects[i].Right) / 2.0;
+                    double rcy = (rowRects[i].Top + rowRects[i].Bottom) / 2.0;
+                    double ex = cx + expectOff[i].X, ey = cy + expectOff[i].Y;
+                    double err = Math.Max(Math.Abs(rcx - ex), Math.Abs(rcy - ey));
+                    if (err > maxPosErr) maxPosErr = err;
+                    if (err > 1.5)
+                    {
+                        posBad++;
+                        if (posWhat.Length == 0)
+                            posWhat = "位置" + (i + 1) + " 行心偏移 (" + (rcx - cx).ToString("0.#", CultureInfo.InvariantCulture)
+                                    + "," + (rcy - cy).ToString("0.#", CultureInfo.InvariantCulture)
+                                    + ")，期望 (" + expectOff[i].X + "," + expectOff[i].Y + ")";
+                    }
+                    if (combos[i] != null && combos[i].ActualWidth > 0.5)
+                        boxRects[i] = rectInStage(combos[i]);
+                }
+                int overlapBad = 0;
+                for (int i = 0; i < 8; i++)
+                {
+                    if (rowRects[i].Width <= 0) continue;
+                    for (int j = i + 1; j < 8; j++)
+                    {
+                        if (rowRects[j].Width <= 0) continue;
+                        double ow = Math.Min(rowRects[i].Right, rowRects[j].Right) - Math.Max(rowRects[i].Left, rowRects[j].Left);
+                        double oh = Math.Min(rowRects[i].Bottom, rowRects[j].Bottom) - Math.Max(rowRects[i].Top, rowRects[j].Top);
+                        if (ow > 0.5 && oh > 0.5) overlapBad++;
                     }
                 }
-                if (sideBad == 0)
+                double minClear = double.PositiveInfinity;
+                for (int i = 0; i < 8; i++)
                 {
-                    W("PASS: 左列 4 行为左半侧扇区（左/左上/左下/下），右列 4 行为右半侧（上/右上/右/右下）");
+                    if (rowRects[i].Width <= 0) continue;
+                    double nx = cx < rowRects[i].Left ? rowRects[i].Left - cx : (cx > rowRects[i].Right ? cx - rowRects[i].Right : 0);
+                    double ny = cy < rowRects[i].Top ? rowRects[i].Top - cy : (cy > rowRects[i].Bottom ? cy - rowRects[i].Bottom : 0);
+                    double d = Math.Sqrt(nx * nx + ny * ny);
+                    if (d < minClear) minClear = d;
+                }
+                // 菜单可见半径上限 93.4（八卦）—— 选项框外框最近点必须留出余量，不压住菜单
+                if (posBad == 0 && overlapBad == 0 && minClear >= 95.0)
+                {
+                    W(string.Format(CultureInfo.InvariantCulture,
+                        "PASS: 8 个选项框按扇区方位环绕菜单（位置偏移匹配，最大误差 {0:0.##}px）；两两不重叠，距菜单中心最近 {1:0.#}px（菜单可见半径 ≤93.4，不遮挡）",
+                        maxPosErr, minClear));
                 }
                 else
                 {
-                    W("FAIL: " + sideBad + " 行站错了列 —— " + sideWhat);
+                    W("FAIL: 环形排布异常 —— 方位/偏移错误 " + posBad + " 处"
+                      + (posWhat.Length > 0 ? "（" + posWhat + "）" : "")
+                      + "，行重叠 " + overlapBad + " 对，距菜单中心最近 " + minClear.ToString("0.#", CultureInfo.InvariantCulture) + "px");
                     fail++;
                 }
 
-                // ---- ⑤ 引线：8 条 Path，结构必须是「1 段水平直线」或「3 段（横 + 竖 + 横）」----
-                // 判据有三层，缺一层就会被后面某轮改动静默带偏：
-                //   a. 每段必须水平或垂直（拦"斜线回潮"）—— 光数段数拦不住，斜线版同样是合法段数；
-                //   b. 段数只许 1 或 3（拦"悄悄把走廊/引出段拿掉"或"多塞一段"）；
-                //   c. **形态字符串**只许 "H" 或 "HVH"。这一条是 2026-09-22 第四轮的关键：
-                //      起点固定在下拉框侧边**中点**（用户标红线要求），线必须先**水平**从框里出来，
-                //      所以首段与末段都必须是水平段、竖段只许夹在中间。反成 "VH"（虚线段贴着
-                //      框边走，像给框描边）或 "HV"（缺水平接入段）都会被这条拦下。
-                // 圆角回归（含 Bezier / Arc 段）也在这里一并拦下。
-                //
-                // 单段直线是**退化形态**而不是例外：锚点与起点同高时只剩一段水平直线
-                // （见 UpdateOpConnectors / BuildOpConnectorGeometry）。
-                // 所以下面这条 PASS 要把"1 段几条、3 段几条、合计几段"都报出来 ——
-                // 段数变多就是这页在退化。
-                int lineCount = 0, shapedBad = 0, straightOnly = 0, threeSegOnly = 0;
-                int roundedBack = 0, skewLines = 0, orderReversed = 0;
-                double maxHSeg = 0, maxVSeg = 0;
+                // ---- ⑤ 引线：8 条单段直线，沿扇区放射方向从锚点直达选框边缘 ----
+                int lineCount = 0, shapedBad = 0;
                 var orderedPaths = new System.Windows.Shapes.Path[8];
-                var segCount = new int[8];          // 每条线的段数，报告里一并打出来便于定位
+                var cStart = new Point[8];
+                var cEnd = new Point[8];
+                var cOk = new bool[8];
                 foreach (var child in layer.Children)
                 {
                     var lp = child as System.Windows.Shapes.Path;
@@ -929,551 +959,156 @@ namespace WinLoop.UI
                     lineCount++;
 
                     var g = lp.Data as PathGeometry;
-                    PathFigure f = (g != null && g.Figures.Count == 1) ? g.Figures[0] : null;
-
-                    bool healthy = f != null && (f.Segments.Count == 1 || f.Segments.Count == 3);
-                    int curves = 0, skew = 0, orderBad = 0;
-                    string shape = "";
-
-                    if (healthy)
-                    {
-                        // 先给每段定方向：H 水平 / V 竖直 / S 斜 / . 零长 / ? 非直线段
-                        var dirs = new char[f.Segments.Count];
-                        Point cur = f.StartPoint;
-                        for (int k = 0; k < f.Segments.Count; k++)
-                        {
-                            var ls = f.Segments[k] as LineSegment;
-                            if (ls == null)
-                            {
-                                curves++;                       // Bezier / Arc = 圆角转弯被加回来了
-                                dirs[k] = '?';
-                                continue;
-                            }
-                            double dx = Math.Abs(ls.Point.X - cur.X);
-                            double dy = Math.Abs(ls.Point.Y - cur.Y);
-                            if (dx < 0.6 && dy < 0.6) dirs[k] = '.';        // 零长段（去重逻辑本该防住）
-                            else if (dx < 0.6)
-                            {
-                                dirs[k] = 'V';
-                                if (dy > maxVSeg) maxVSeg = dy;
-                            }
-                            else if (dy < 0.6)
-                            {
-                                dirs[k] = 'H';
-                                if (dx > maxHSeg) maxHSeg = dx;
-                            }
-                            else { dirs[k] = 'S'; skew++; }                 // 斜段
-                            cur = ls.Point;
-                        }
-
-                        shape = new string(dirs);
-                        bool shapeOk = f.Segments.Count == 1 ? (shape == "H") : (shape == "HVH");
-                        if (!shapeOk) orderBad++;
-                    }
-
-                    if (f != null)
-                    {
-                        if (lineCount - 1 >= 0 && lineCount - 1 < 8) segCount[lineCount - 1] = f.Segments.Count;
-                        if (f.Segments.Count == 1) straightOnly++;
-                        else if (f.Segments.Count == 3) threeSegOnly++;
-                    }
-
-                    if (!healthy || curves > 0 || skew > 0 || orderBad > 0)
+                    var f = (g != null && g.Figures.Count == 1) ? g.Figures[0] : null;
+                    if (f == null || f.Segments.Count != 1 || !(f.Segments[0] is LineSegment))
                     {
                         shapedBad++;
-                        if (curves > 0) roundedBack++;
-                        if (skew > 0) skewLines++;
-                        if (orderBad > 0) orderReversed++;
+                        continue;
                     }
+                    var seg = (LineSegment)f.Segments[0];
+                    int idx = lineCount - 1;
+                    if (idx < 8)
+                    {
+                        cStart[idx] = f.StartPoint;
+                        cEnd[idx] = seg.Point;
+                        cOk[idx] = true;
+                    }
+                    double dx = seg.Point.X - f.StartPoint.X, dy = seg.Point.Y - f.StartPoint.Y;
+                    if (Math.Sqrt(dx * dx + dy * dy) < 15.0) shapedBad++;
                 }
-
                 if (lineCount == 8 && shapedBad == 0)
                 {
-                    W("PASS: 引线 8 条齐备，结构合法 —— 全部正交（只有水平/垂直段）；"
-                      + "单段水平直线 " + straightOnly + " 条、三段（横+竖+横）" + threeSegOnly + " 条"
-                      + "（合计 " + (straightOnly + 3 * threeSegOnly) + " 段）；"
-                      + "各位置段数 " + string.Join(" ", Array.ConvertAll(segCount,
-                            v => v.ToString(CultureInfo.InvariantCulture))) + "；"
-                      + "最长水平段 " + maxHSeg.ToString("0.#", CultureInfo.InvariantCulture)
-                      + "px、最长竖直段 " + maxVSeg.ToString("0.#", CultureInfo.InvariantCulture) + "px");
+                    W("PASS: 引线 8 条齐备，结构合法 —— 每条都是单段直线（无曲线 / 无折点 / 无走廊）");
                 }
                 else
                 {
                     W("FAIL: 引线结构异常 —— 实际 " + lineCount + " 条，其中 " + shapedBad
-                      + " 条不合法（" + roundedBack + " 条含曲线段=圆角转弯被加回来了；"
-                      + skewLines + " 条含斜段=没有走正交走线；"
-                      + orderReversed + " 条段序不对=形态须为 H 或 H-V-H"
-                      + "（H 开头才说明线是从下拉框侧边中点**水平**出来的）；段数须为 1 或 3）");
+                      + " 条不是单段直线（段数须为 1 且为 LineSegment，长度须 > 15px）");
                     fail++;
                 }
 
-                // ---- ⑤b 起点必须是**下拉框侧边的中点**（2026-09-22 第四轮，用户标红线要求）----
-                // 这一条是"这条线属于哪一行"的唯一凭据（行内已无位置文字），所以起点必须
-                // ① 横向上贴住下拉框的朝内边缘（框边 ∓ OpEdgeGap）、
-                // ② 纵向上落在框侧边的**正中间**（±0.6px）。
-                // 第三轮曾让起点"沿边缘滑到离锚点最近的高度"以省段数（24 → 12），
-                // 代价是起点滑到框的上下角上、看着不像从这一行引出来的 —— 用户标红线否掉了。
-                // 谁再把滑动加回来，这条断言会立刻 FAIL。
-                // ⚠️ 判据必须落在**下拉框**上、不是行 Border 上：行 Border 带内边距，
-                // 比下拉框宽一圈，按行算会让线头悬在行的留白里（2026-09-22 踩过）。
+                // ⑤a 放射角 + 腿长
+                int radBad = 0;
+                string radWhat = "";
+                double minLen = double.PositiveInfinity, maxLen = 0, maxAngErr = 0;
+                for (int i = 0; i < 8; i++)
                 {
-                    int startBad = 0;
-                    string startWhat = "";
-                    var colStartX = new double[2];
-                    var colStartN = new int[2];
-                    double boxH = 0;                    // 下拉框高，报告里打出来便于核对
-                    double maxOffset = 0;               // 起点偏离框侧边中点的最大量（应为 0）
-                    double edgeGap = ReflectStaticConst("OpEdgeGap", 2.0);
+                    if (!cOk[i]) continue;
+                    double expectAng = -90.0 + i * 45.0;
+                    double dxs = cStart[i].X - cx, dys = cStart[i].Y - cy;
+                    double dxe = cEnd[i].X - cx, dye = cEnd[i].Y - cy;
+                    double rS = Math.Sqrt(dxs * dxs + dys * dys);
+                    double rE = Math.Sqrt(dxe * dxe + dye * dye);
+                    double angS = Math.Atan2(dys, dxs) * 180.0 / Math.PI;
+                    double angE = Math.Atan2(dye, dxe) * 180.0 / Math.PI;
+                    double dS = angS - expectAng; while (dS > 180) dS -= 360; while (dS < -180) dS += 360;
+                    double dE = angE - expectAng; while (dE > 180) dE -= 360; while (dE < -180) dE += 360;
+                    double angErr = Math.Max(Math.Abs(dS), Math.Abs(dE));
+                    if (angErr > maxAngErr) maxAngErr = angErr;
+                    double len = Math.Sqrt((cEnd[i].X - cStart[i].X) * (cEnd[i].X - cStart[i].X)
+                                         + (cEnd[i].Y - cStart[i].Y) * (cEnd[i].Y - cStart[i].Y));
+                    if (len < minLen) minLen = len;
+                    if (len > maxLen) maxLen = len;
 
+                    if (angErr > 2.5 || rE <= rS || len < 15.0 || len > 60.0)
+                    {
+                        radBad++;
+                        if (radWhat.Length == 0)
+                        {
+                            radWhat = "位置" + (i + 1) + " 引线角度 " + angS.ToString("0.#", CultureInfo.InvariantCulture)
+                                    + "°/" + angE.ToString("0.#", CultureInfo.InvariantCulture) + "° 偏离扇区中心 "
+                                    + expectAng.ToString("0.#", CultureInfo.InvariantCulture) + "°（差 "
+                                    + angErr.ToString("0.##", CultureInfo.InvariantCulture) + "°），腿长 "
+                                    + len.ToString("0.#", CultureInfo.InvariantCulture) + "px";
+                        }
+                    }
+                }
+                if (radBad == 0 && lineCount == 8 && shapedBad == 0)
+                {
+                    W(string.Format(CultureInfo.InvariantCulture,
+                        "PASS: 8 条引线全部沿扇区放射方向（最大角度偏差 {0:0.##}°），腿长 {1:0.#}~{2:0.#}px，外端比锚点更远离中心",
+                        maxAngErr, minLen, maxLen));
+                }
+                else
+                {
+                    W("FAIL: 引线放射方向异常（" + radBad + " 条）—— " + radWhat);
+                    fail++;
+                }
+
+                // ⑤b 末端必须落在对应下拉框的边界上（射线与框矩形的交点）
+                {
+                    int footBad = 0;
+                    string footWhat = "";
+                    double maxFootErr = 0;
                     for (int i = 0; i < 8; i++)
                     {
-                        var lp = orderedPaths[i];
-                        if (lp == null) continue;
-                        if (combos[i] == null || combos[i].ActualWidth <= 0.5) continue;
-
-                        var gg = lp.Data as PathGeometry;
-                        var ff = (gg != null && gg.Figures.Count == 1) ? gg.Figures[0] : null;
-                        if (ff == null) continue;
-
-                        Rect boxRect;
-                        try
+                        if (!cOk[i] || boxRects[i].Width <= 0.5) continue;
+                        double rad = (-90.0 + i * 45.0) * Math.PI / 180.0;
+                        double ux = Math.Cos(rad), uy = Math.Sin(rad);
+                        double hw = boxRects[i].Width / 2.0, hh = boxRects[i].Height / 2.0;
+                        double bx = boxRects[i].Left + hw, by = boxRects[i].Top + hh;
+                        double k = (bx - cx) * ux + (by - cy) * uy;
+                        double inset = double.PositiveInfinity;
+                        if (Math.Abs(ux) > 1e-6) inset = Math.Min(inset, hw / Math.Abs(ux));
+                        if (Math.Abs(uy) > 1e-6) inset = Math.Min(inset, hh / Math.Abs(uy));
+                        double ex = cx + ux * (k - inset), ey = cy + uy * (k - inset);
+                        double err = Math.Max(Math.Abs(cEnd[i].X - ex), Math.Abs(cEnd[i].Y - ey));
+                        if (err > maxFootErr) maxFootErr = err;
+                        if (err > 1.0)
                         {
-                            boxRect = combos[i].TransformToAncestor(grid)
-                                .TransformBounds(new Rect(0, 0, combos[i].ActualWidth, combos[i].ActualHeight));
+                            footBad++;
+                            if (footWhat.Length == 0)
+                                footWhat = "位置" + (i + 1) + " 腿尖 (" + cEnd[i].X.ToString("F1", CultureInfo.InvariantCulture)
+                                         + "," + cEnd[i].Y.ToString("F1", CultureInfo.InvariantCulture) + ") 应落在框边 ("
+                                         + ex.ToString("F1", CultureInfo.InvariantCulture) + "," + ey.ToString("F1", CultureInfo.InvariantCulture) + ")";
                         }
-                        catch { continue; }
-
-                        // 引线层与下拉框都是 OpLayoutGrid 的直接子级（兄弟），坐标系相同 ——
-                        // 起点坐标可以直接和 Rect 比，不需要再变换一次。
-                        boxH = boxRect.Height;
-                        double sx = ff.StartPoint.X, sy = ff.StartPoint.Y;
-                        double expectX = i >= 4 ? boxRect.Right + edgeGap : boxRect.Left - edgeGap;
-                        double midY = boxRect.Top + boxRect.Height / 2.0;
-
-                        if (Math.Abs(sx - expectX) > 1.0)
-                        {
-                            startBad++;
-                            if (startWhat.Length == 0)
-                            {
-                                startWhat = "位置" + (i + 1) + " 起点 x="
-                                          + sx.ToString("F1", CultureInfo.InvariantCulture)
-                                          + "，应贴住下拉框的朝内边缘 "
-                                          + expectX.ToString("F1", CultureInfo.InvariantCulture);
-                            }
-                        }
-
-                        if (Math.Abs(sy - midY) > 0.6)
-                        {
-                            startBad++;
-                            if (startWhat.Length == 0)
-                            {
-                                startWhat = "位置" + (i + 1) + " 起点 y="
-                                          + sy.ToString("F1", CultureInfo.InvariantCulture)
-                                          + "，不在下拉框侧边中点 "
-                                          + midY.ToString("F1", CultureInfo.InvariantCulture)
-                                          + "（框 " + boxRect.Top.ToString("F1", CultureInfo.InvariantCulture)
-                                          + "~" + boxRect.Bottom.ToString("F1", CultureInfo.InvariantCulture)
-                                          + "，高 " + boxH.ToString("F1", CultureInfo.InvariantCulture)
-                                          + "）—— 起点不许沿框边滑动";
-                            }
-                        }
-                        else if (Math.Abs(sy - midY) > maxOffset) maxOffset = Math.Abs(sy - midY);
-
-                        int side = i >= 4 ? 0 : 1;                          // 0=左列 1=右列
-                        if (colStartN[side] == 0) colStartX[side] = sx;
-                        colStartN[side]++;
                     }
-
-                    if (startBad == 0 && colStartN[0] + colStartN[1] == 8)
+                    if (footBad == 0 && lineCount == 8 && shapedBad == 0)
                     {
                         W(string.Format(CultureInfo.InvariantCulture,
-                            "PASS: 8 条引线的起点全部落在各自下拉框侧边的**中点** —— "
-                            + "左列同在 x={0:0.#}、右列同在 x={1:0.#}（框边 ∓{2:0.#}px）；"
-                            + "下拉框高 {3:0.#}，偏离中点最大 {4:0.#}px",
-                            colStartX[0], colStartX[1], edgeGap, boxH, maxOffset));
+                            "PASS: 8 条引线末端全部精确落在各自下拉框的朝内边缘上（射线-矩形交点，最大偏差 {0:0.##}px）",
+                            maxFootErr));
                     }
                     else
                     {
-                        W("FAIL: 引线起点不合法（" + startBad + " 处）—— " + startWhat);
+                        W("FAIL: 引线末端未落在框边（" + footBad + " 条）—— " + footWhat);
                         fail++;
                     }
                 }
 
-                // ---- ⑤c 8 条引线两两不重叠（2026-09-22 用户明确要求）----
-                // 两种重叠都要拦：
-                //   · 竖直段：同列 4 条的 x 相同（都落在本列那条走廊上），y 区间一旦相交就是两条线叠在一起；
-                //   · 水平段：引出段都在**行中心**高度、接入段都在**锚点**高度；同一高度上的两条线，
-                //     x 区间一旦相交就是叠在一起（左右两列各有 4 条，同高度的必须分居图形两侧）。
-                // ⚠️ 第四轮起每条线有**两段水平段**（引出 + 接入），所以必须逐段收集、不能只记最后一段 ——
-                //    只记最后一段会把"引出段叠了"整片漏掉。
+                // ⑤c 两两不相交（8 条不同放射角的线段）
                 {
-                    var vseg = new System.Collections.Generic.List<double[]>[8];   // [x, y1, y2]
-                    var hseg = new System.Collections.Generic.List<double[]>[8];   // [y, x1, x2]
+                    Func<Point, Point, Point, double> cross = (a, b2, c) =>
+                        (b2.X - a.X) * (c.Y - a.Y) - (b2.Y - a.Y) * (c.X - a.X);
+                    int crossBad = 0;
+                    string crossWhat = "";
                     for (int i = 0; i < 8; i++)
                     {
-                        vseg[i] = new System.Collections.Generic.List<double[]>();
-                        hseg[i] = new System.Collections.Generic.List<double[]>();
-                    }
-
-                    for (int i = 0; i < 8; i++)
-                    {
-                        var lp = orderedPaths[i];
-                        if (lp == null) continue;
-
-                        var gg = lp.Data as PathGeometry;
-                        var ff = (gg != null && gg.Figures.Count == 1) ? gg.Figures[0] : null;
-                        if (ff == null) continue;
-
-                        Point cur = ff.StartPoint;
-                        foreach (var seg in ff.Segments)
+                        if (!cOk[i]) continue;
+                        for (int j = i + 1; j < 8; j++)
                         {
-                            var ls = seg as LineSegment;
-                            if (ls == null) continue;
-                            Point nx = ls.Point;
-                            double dx = Math.Abs(nx.X - cur.X), dy = Math.Abs(nx.Y - cur.Y);
-
-                            if (dx < 0.6 && dy >= 0.6)
-                                vseg[i].Add(new[] { cur.X, Math.Min(cur.Y, nx.Y), Math.Max(cur.Y, nx.Y) });
-                            else if (dy < 0.6 && dx >= 0.6)
-                                hseg[i].Add(new[] { cur.Y, Math.Min(cur.X, nx.X), Math.Max(cur.X, nx.X) });
-                            cur = nx;
-                        }
-                    }
-
-                    int ovl = 0;
-                    string ovlWhat = "";
-                    for (int a = 0; a < 8; a++)
-                    {
-                        for (int b = a + 1; b < 8; b++)
-                        {
-                            foreach (var s1 in vseg[a])
+                            if (!cOk[j]) continue;
+                            Point a = cStart[i], b2 = cEnd[i], c = cStart[j], d = cEnd[j];
+                            double d1 = cross(a, b2, c), d2 = cross(a, b2, d);
+                            double d3 = cross(c, d, a), d4 = cross(c, d, b2);
+                            if (((d1 > 0.1 && d2 < -0.1) || (d1 < -0.1 && d2 > 0.1))
+                                && ((d3 > 0.1 && d4 < -0.1) || (d3 < -0.1 && d4 > 0.1)))
                             {
-                                foreach (var s2 in vseg[b])
-                                {
-                                    if (Math.Abs(s1[0] - s2[0]) >= 0.6) continue;
-                                    double lo = Math.Max(s1[1], s2[1]), hi = Math.Min(s1[2], s2[2]);
-                                    if (hi - lo > 0.5)
-                                    {
-                                        ovl++;
-                                        if (ovlWhat.Length == 0)
-                                        {
-                                            ovlWhat = "位置" + (a + 1) + " 与位置" + (b + 1) + " 的竖直段叠了 "
-                                                    + (hi - lo).ToString("0.#", CultureInfo.InvariantCulture) + "px";
-                                        }
-                                    }
-                                }
-                            }
-
-                            foreach (var s1 in hseg[a])
-                            {
-                                foreach (var s2 in hseg[b])
-                                {
-                                    if (Math.Abs(s1[0] - s2[0]) >= 0.6) continue;
-                                    double lo = Math.Max(s1[1], s2[1]), hi = Math.Min(s1[2], s2[2]);
-                                    if (hi - lo > 0.5)
-                                    {
-                                        ovl++;
-                                        if (ovlWhat.Length == 0)
-                                        {
-                                            ovlWhat = "位置" + (a + 1) + " 与位置" + (b + 1) + " 的水平段叠了 "
-                                                    + (hi - lo).ToString("0.#", CultureInfo.InvariantCulture) + "px";
-                                        }
-                                    }
-                                }
+                                crossBad++;
+                                if (crossWhat.Length == 0) crossWhat = "位置" + (i + 1) + " 与位置" + (j + 1) + " 的引线相交";
                             }
                         }
                     }
-
-                    if (ovl == 0)
+                    if (crossBad == 0)
                     {
-                        W("PASS: 8 条引线两两不重叠（含每条两段水平段的比对）");
+                        W("PASS: 8 条引线两两不相交、不重叠（各自独立放射）");
                     }
                     else
                     {
-                        W("FAIL: 引线重叠 " + ovl + " 处 —— " + ovlWhat);
+                        W("FAIL: 引线相互干扰（" + crossBad + " 对）—— " + crossWhat);
                         fail++;
                     }
                 }
-
-                // ---- ⑤e 竖直段必须落在两列各一条的**走廊**上（第四轮的新契约）----
-                // 起点被钉在下拉框侧边中点之后，"起点高度"不再可调，锚点 y 与它不等时只能靠
-                // 走廊上的竖段把高度差走完。走廊 x = 菜单中心 ±(锚点环半径 + OpCorridorLead)，
-                // 由**锚点环半径推导**（不是写死像素）—— 所以这里量锚点环、再核对走廊：
-                //   ① 同列所有竖直段的 x 必须共线（各自为政 → 看着乱）；
-                //   ② 两列相对菜单中心左右对称；
-                //   ③ 走廊落在锚点环之外、也在图形可见外缘之外（LineOfSight：走廊不能压到图案上）。
-                {
-                    // 菜单中心（**图形**中心，不是画布中心 —— 各样式的 Width 未必等于 VisualRadius×2）。
-                    Point ctr = new Point(double.NaN, double.NaN);
-                    try
-                    {
-                        var mf = typeof(SettingsWindow).GetField("_opPreviewMenu",
-                            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-                        object mo = mf == null ? null : mf.GetValue(w);
-                        var mel = mo as FrameworkElement;
-                        var pr = mo == null ? null : mo.GetType().GetProperty("VisualCenter");
-                        if (mel != null && pr != null)
-                            ctr = mel.TranslatePoint((Point)pr.GetValue(mo, null), grid);
-                    }
-                    catch { }
-
-                    // 锚点环半径：直接用位置 1（正上）那条线的**终点**量 —— 它本身就是被 ⑥⑦
-                    // 的方向角断言钉住的量，拿它推走廊的期望值，两边不会有第二套真值。
-                    var ringDist = new double[8];
-                    int gotRing = 0;
-                    for (int i = 0; i < 8; i++)
-                    {
-                        var lp = orderedPaths[i];
-                        if (lp == null) continue;
-                        var gg = lp.Data as PathGeometry;
-                        var ff = (gg != null && gg.Figures.Count == 1) ? gg.Figures[0] : null;
-                        if (ff == null) continue;
-
-                        Point end = ff.StartPoint;
-                        foreach (var seg in ff.Segments)
-                        {
-                            var ls = seg as LineSegment;
-                            if (ls != null) end = ls.Point;
-                        }
-                        ringDist[i] = Math.Sqrt((end.X - ctr.X) * (end.X - ctr.X) + (end.Y - ctr.Y) * (end.Y - ctr.Y));
-                        gotRing++;
-                    }
-
-                    double[] colVx = new double[2];  colVx[0] = colVx[1] = double.NaN;
-                    var colVn = new int[2];
-                    int colVN = 0, colSpread = 0;
-                    double maxDev = 0;
-                    if (gotRing == 8 && !double.IsNaN(ctr.X))
-                    {
-                        double ring = (ringDist[0] + ringDist[1] + ringDist[2] + ringDist[3]
-                                     + ringDist[4] + ringDist[5] + ringDist[6] + ringDist[7]) / 8.0;
-                        double expectCorridor = ring + ReflectStaticConst("OpCorridorLead", 30.0);
-
-                        for (int i = 0; i < 8; i++)
-                        {
-                            var lp = orderedPaths[i];
-                            if (lp == null) continue;
-                            var gg = lp.Data as PathGeometry;
-                            var ff = (gg != null && gg.Figures.Count == 1) ? gg.Figures[0] : null;
-                            if (ff == null) continue;
-
-                            Point cur = ff.StartPoint;
-                            foreach (var seg in ff.Segments)
-                            {
-                                var ls = seg as LineSegment;
-                                if (ls == null) continue;
-                                Point nx = ls.Point;
-                                double dx = Math.Abs(nx.X - cur.X), dy = Math.Abs(nx.Y - cur.Y);
-                                if (dx < 0.6 && dy >= 0.6)
-                                {
-                                    int side = i >= 4 ? 0 : 1;
-                                    double d = Math.Abs(cur.X - ctr.X);
-                                    if (colVn[side] == 0) colVx[side] = cur.X;
-                                    else if (Math.Abs(colVx[side] - cur.X) > 0.6) colSpread++;
-                                    if (Math.Abs(d - expectCorridor) > maxDev) maxDev = Math.Abs(d - expectCorridor);
-                                    colVn[side]++;
-                                    colVN++;
-                                }
-                                cur = nx;
-                            }
-                        }
-
-                        if (colVN > 0 && colSpread == 0 && maxDev <= 1.5)
-                        {
-                            W(string.Format(CultureInfo.InvariantCulture,
-                                "PASS: 8 条引线的竖直段全部落在两列各一条的走廊上 —— "
-                                + "左列 x={0:0.#}、右列 x={1:0.#}（菜单中心 {2:0.#}，锚点环 {3:0.#}，"
-                                + "走廊比锚点环再外 {4:0.#}px，共 {5} 条竖段，无散点）",
-                                colVx[0], colVx[1], ctr.X, ring, expectCorridor - ring, colVN));
-                        }
-                        else
-                        {
-                            W(string.Format(CultureInfo.InvariantCulture,
-                                "FAIL: 竖直走廊不合法 —— 共 {0} 条竖段，其中 {1} 条不在本列走廊上，"
-                                + "偏离期望走廊（{2:0.#}）最大 {3:0.#}px；左列 x={4:0.#}、右列 x={5:0.#}",
-                                colVN, colSpread, expectCorridor, maxDev, colVx[0], colVx[1]));
-                            fail++;
-                        }
-                    }
-                    else
-                    {
-                        W("FAIL: 竖直走廊校验无法进行（锚点环半径没量全）");
-                        fail++;
-                    }
-                }
-
-                // ---- ⑤d 两列的**联合行组**必须相对菜单中心上下对称 ----
-                // 第五轮（2026-09-22）改成"右列整体上移 9px、左列整体下移 9px"之后，两列不再
-                // 各自居中，但**等量反向**的平移让联合外沿（右列最高行的顶 / 左列最低行的底）
-                // 仍然对称于菜单中心：rowTop = −(R + 行半高) = −124、rowBot = +124 → 中心 0 ✓
-                // 这条守的是"末尾行距"那个老坑：`OpRowStyle` 只写 bottom 行距时 StackPanel 会把
-                // 末尾那段空距也算进高度 → 两列**同时**上移，联合中心飘到 −5px
-                // （2026-09-22 踩过：行心 −98/−36/+26/+88）→ 左上那条线凭空多出竖段。
-                // ⚠️ 它只判"整体有没有飘"，判不了"两列各自的偏移量对不对" —— 后者归 ⑤f。
-                {
-                    double rowTop = double.MaxValue, rowBot = double.MinValue;
-                    int gotRows = 0;
-                    for (int i = 0; i < 8; i++)
-                    {
-                        if (rows[i] == null || rows[i].ActualWidth <= 0.5) continue;
-
-                        Rect r2;
-                        try
-                        {
-                            r2 = rows[i].TransformToAncestor(grid)
-                                .TransformBounds(new Rect(0, 0, rows[i].ActualWidth, rows[i].ActualHeight));
-                        }
-                        catch { continue; }
-
-                        rowTop = Math.Min(rowTop, r2.Top);
-                        rowBot = Math.Max(rowBot, r2.Bottom);
-                        gotRows++;
-                    }
-
-                    double menuMidY2 = (canvasRect.Top + canvasRect.Bottom) / 2.0;
-                    double rowMidY = (rowTop + rowBot) / 2.0;
-
-                    if (gotRows == 8 && Math.Abs(rowMidY - menuMidY2) <= 1.0)
-                    {
-                        W(string.Format(CultureInfo.InvariantCulture,
-                            "PASS: 两列行组相对菜单中心上下对称（行组中心 {0:0.#}，菜单中心 {1:0.#}，差 {2:0.#}px）",
-                            rowMidY, menuMidY2, Math.Abs(rowMidY - menuMidY2)));
-                    }
-                    else
-                    {
-                        W(string.Format(CultureInfo.InvariantCulture,
-                            "FAIL: 行组未相对菜单中心居中（行组中心 {0:0.#}，菜单中心 {1:0.#}，差 {2:0.#}px）"
-                            + " —— 检查 OpRowStyle 的 bottom 行距是否被 StackPanel 的负 Margin 抵消",
-                            rowMidY, menuMidY2, Math.Abs(rowMidY - menuMidY2)));
-                        fail++;
-                    }
-                }
-
-                // ---- ⑤f 行布局契约：同列间距一致 + 轴线两条对齐锚点环 + 两列偏移方向 ----
-                // 三条约束一起管：
-                //   a. **同列相邻间隙一致** —— 一行紧一行松会显得没排版（用户原话"注意同列其他
-                //      下拉控件的垂直间距保持一致"）；
-                //   b. **右列第 1 行（位置1 正上）行心 = −锚点环半径、左列第 4 行（位置5 正下）
-                //      行心 = +锚点环半径**（本项目 ±99）—— 这两行的锚点正好落在菜单竖直轴上，
-                //      行心与锚点同高时那两条引线只剩**一段水平直线**：就是用户说的
-                //      "把左下与右上的引线拉直不要转角"（2026-09-22 第五轮）；
-                //   c. **两列偏移方向**：右列整体在上、左列整体在下（各 9px）。
-                // 达成 b 的唯一解是**两列反向平移**，不是"加大行距"：锚点 y 是圆周均布反算的
-                // （0、±70、±99），等距行心只能对齐其中一对，而对齐竖直轴那对要求
-                // 1.5×行心间距 = R = 99 —— 要么行距 16（顶满画布，用户否掉），
-                // 要么保持行距 10、让两列各平移 9px（用户明确说"不需要保持左右控件的对齐"）。
-                // ⚠️ 这条是"行距为什么是 10、两列 Margin 为什么是 8 / 18"的唯一守卫：
-                // 谁把行距调回 16、或把某个 Margin 抹平成对称，它会立刻 FAIL。
-                {
-                    // 每列 4 行的行心（0=左列 1=右列），自上而下。
-                    // 右列自上而下 = Position1..4（i=0..3）；左列自上而下 = Position8..5（i=7..4）。
-                    var colCenters = new double[2, 4];
-                    var colTop = new double[2, 4];
-                    var colBot = new double[2, 4];
-                    int got = 0;
-                    for (int i = 0; i < 8; i++)
-                    {
-                        if (rows[i] == null || rows[i].ActualWidth <= 0.5) continue;
-                        Rect r3;
-                        try
-                        {
-                            r3 = rows[i].TransformToAncestor(grid)
-                                   .TransformBounds(new Rect(0, 0, rows[i].ActualWidth, rows[i].ActualHeight));
-                        }
-                        catch { continue; }
-
-                        int col = i >= 4 ? 0 : 1;
-                        int slot = i >= 4 ? (7 - i) : i;    // 左列：i=7→0(顶) … i=4→3(底)
-                        colTop[col, slot] = r3.Top;
-                        colBot[col, slot] = r3.Bottom;
-                        colCenters[col, slot] = (r3.Top + r3.Bottom) / 2.0;
-                        got++;
-                    }
-
-                    // 各列的相邻"可见间隙"（框下沿 → 下一个框上沿）
-                    double gapSpread = 0;
-                    string gapWhat = "";
-                    double pitch = 0;
-                    for (int col = 0; col < 2; col++)
-                    {
-                        double gmax = double.MinValue, gmin = double.MaxValue;
-                        for (int k = 0; k < 3; k++)
-                        {
-                            double gp = colTop[col, k + 1] - colBot[col, k];
-                            gmax = Math.Max(gmax, gp);
-                            gmin = Math.Min(gmin, gp);
-                        }
-                        double spread = gmax - gmin;
-                        if (spread > gapSpread)
-                        {
-                            gapSpread = spread;
-                            gapWhat = (col == 0 ? "左列" : "右列") + " 间隙 "
-                                      + gmin.ToString("0.#", CultureInfo.InvariantCulture) + "~"
-                                      + gmax.ToString("0.#", CultureInfo.InvariantCulture) + "px";
-                        }
-                        double pt = colCenters[col, 1] - colCenters[col, 0];
-                        if (pt > pitch) pitch = pt;
-                    }
-
-                    // 引线终点（= 锚点）y 与行心的差：位置1 / 位置5 应当为 0（引线退化成一段直线）
-                    var dyA = new double[8];
-                    for (int i = 0; i < 8; i++)
-                    {
-                        dyA[i] = double.NaN;
-                        var lp2 = orderedPaths[i];
-                        if (lp2 == null) continue;
-                        var g2 = lp2.Data as PathGeometry;
-                        var f2 = (g2 != null && g2.Figures.Count == 1) ? g2.Figures[0] : null;
-                        if (f2 == null || f2.Segments.Count == 0) continue;
-                        var last = f2.Segments[f2.Segments.Count - 1] as LineSegment;
-                        if (last == null) continue;
-                        int col = i >= 4 ? 0 : 1;
-                        int slot = i >= 4 ? (7 - i) : i;
-                        dyA[i] = Math.Abs(last.Point.Y - colCenters[col, slot]);
-                    }
-
-                    double midY = (canvasRect.Top + canvasRect.Bottom) / 2.0;
-                    double axisDelta = Math.Max(double.IsNaN(dyA[0]) ? 999.0 : dyA[0],
-                                                double.IsNaN(dyA[4]) ? 999.0 : dyA[4]);
-
-                    // 两列 4 行的行心（相对菜单中心；负 = 偏上）—— 本轮的核心参数。
-                    // 右列被"整体上移 9"、左列被"整体下移 9"，两列**刻意错开 18px**，
-                    // 所以这里不是"两列相同"而是"两列各有一组值"。直接打进报告，
-                    // 便于核对 XAML 里那两个 Margin 有没有跟着行距同步。
-                    string colOffs = string.Format(CultureInfo.InvariantCulture,
-                        "右列行心 {0:0.#}/{1:0.#}/{2:0.#}/{3:0.#}、左列行心 {4:0.#}/{5:0.#}/{6:0.#}/{7:0.#}（相对菜单中心）",
-                        colCenters[1, 0] - midY, colCenters[1, 1] - midY,
-                        colCenters[1, 2] - midY, colCenters[1, 3] - midY,
-                        colCenters[0, 0] - midY, colCenters[0, 1] - midY,
-                        colCenters[0, 2] - midY, colCenters[0, 3] - midY);
-
-                    // c. 偏移方向：右列首行必须在菜单中心之上、左列末行在之下。
-                    // 方向反了（左列上移 / 右列下移）时，位置1/位置5 的台阶会变成 2×偏移量
-                    //（最大能到 ~40px），dyA 只会笼统报"有台阶"、说不出是方向错，
-                    // 所以单列这条断言，报告里好一次定位。
-                    bool dirOk = (colCenters[1, 0] - midY) < -1.0 && (colCenters[0, 3] - midY) > 1.0;
-
-                    if (got == 8 && gapSpread <= 0.5 && axisDelta <= 1.0 && dirOk)
-                    {
-                        W(string.Format(CultureInfo.InvariantCulture,
-                            "PASS: 同列相邻下拉框的垂直间距一致（行距 {0:0.#}，间隙差 ≤ {1:0.#}px）；"
-                            + "位置1（右上）/ 位置5（左下）行心分别对齐 ±锚点环半径，引线台阶 {2:0.#}px "
-                            + "→ 单段直线；{3}",
-                            pitch, gapSpread, axisDelta, colOffs));
-                    }
-                    else
-                    {
-                        W(string.Format(CultureInfo.InvariantCulture,
-                            "FAIL: 行距不一致 / 轴线两条仍有台阶 / 两列偏移方向错 —— {0}；行距 {1:0.#}；"
-                            + "位置1 台阶 {2:0.#}px、位置5 台阶 {3:0.#}px（应 ≤1px）；{4}"
-                            + " —— 检查 OpRowStyle 的 bottom 行距（应为 10）与两列 StackPanel 的 Margin"
-                            + "（右列应为 \"0,0,0,8\"、左列应为 \"0,18,0,-10\"）",
-                            gapWhat.Length > 0 ? gapWhat : "间隙均匀",
-                            pitch, dyA[0], dyA[4], colOffs));
-                        fail++;
-                    }
-                }
-
 
                 // ---- ⑥⑦ 引线几何：四种菜单样式各验一遍 ----
                 // 这是本检查的核心：方向角对不上 = 线连错了格。
@@ -1565,7 +1200,10 @@ namespace WinLoop.UI
                     for (int i = 0; i < 8; i++)
                     {
                         Point end;
-                        if (!TryGetConnectorEnd(pls[i], out end)) return "位置" + (i + 1) + " 取不到引线终点";
+                        var legGeo = pls[i].Data as PathGeometry;
+                        if (legGeo == null || legGeo.Figures.Count != 1)
+                            return "位置" + (i + 1) + " 引线几何结构异常";
+                        end = legGeo.Figures[0].StartPoint;   // 锚点端（扇区端）；蛛腿曲线从锚点出发
                         double dx = end.X - ctr.X, dy = end.Y - ctr.Y;
                         double dist = Math.Sqrt(dx * dx + dy * dy);
 
@@ -1577,7 +1215,7 @@ namespace WinLoop.UI
 
                         if (Math.Abs(diff) > 3.0)
                         {
-                            return "位置" + (i + 1) + " 末端 "
+                            return "位置" + (i + 1) + " 锚点端 "
                                  + deg.ToString("F1", CultureInfo.InvariantCulture) + "° ≠ 该扇区中心 "
                                  + expect.ToString("F1", CultureInfo.InvariantCulture) + "°";
                         }
@@ -1656,31 +1294,18 @@ namespace WinLoop.UI
                 }
 
                 // ---- ⑧ 菜单显示比例 + 卡片撑满整页 + 「设置项获得焦点 → 高亮切到对应选区」----
-                // ① 菜单尺寸：这一页**不再乘固定缩小系数**。旧版固定 0.72，连 50px 半径的圆环
-                //    也被一路缩到 36px —— 用户 2026-09-22 反馈"菜单有点太小了"，就是这么来的。
-                //    现在只剩两条约束：画布可用尺寸、**锚点环不许越进行的内边缘**
-                //    （越过去点就压到行上、引线退化成贴行的短线）。这里量两件几何事实：
-                //      a) 8 颗锚点里最远的那颗 + 选中态点半径，仍落在行内边缘之内；
-                //      b) 菜单**用满**可用空间：fit ≈ min(画布上限, 锚点环约束)。
-                //    b 是防回归钉子：谁把固定系数加回来（fit 恒 ≤0.72），b 立刻 FAIL。
-                // ② 卡片撑满整页：防"面板吊在窗口里"（2026-09-22 用户反馈）。
-                // ③ 焦点联动：把两个 handler 删掉，界面照开、其余断言照样全 PASS，
-                //    只是"点哪一行菜单都不亮"。所以必须有一条量它的。
                 {
                     w.UpdateLayout();
                     Pump();
 
                     double gapConst = ReflectStaticConst("OpAnchorGap", 6.0);
-                    // 统一锚点环半径 —— 取代了原来的"留给水平引出段的 8px"（那个常量已删）。
-                    // 它现在是引线几何的**主约束**：见 SettingsWindow.OpAnchorRingVisibleR。
                     double ringRConst = ReflectStaticConst("OpAnchorRingVisibleR", 93.0);
                     double dotRConst = ReflectStaticConst("OpDotSelectedRadius", 5.0);
 
-                    // 菜单中心与可见外缘（反射取实例字段/属性）。
                     Point ctr = new Point(0, 0);
                     double drawnR = 0;
-                    double menuPixelW = 0, menuPixelH = 0;   // 菜单元素尺寸（算"画布还装得下多少"要用）
-                    double actualScale = 1.0;                // 挂在菜单上的**实际**缩放
+                    double menuPixelW = 0, menuPixelH = 0;
+                    double actualScale = 1.0;
                     bool gotMenu = false;
                     try
                     {
@@ -1695,21 +1320,11 @@ namespace WinLoop.UI
                             double vr = Convert.ToDouble(pr.GetValue(mo, null), CultureInfo.InvariantCulture);
                             drawnR = drp == null ? vr
                                 : Convert.ToDouble(drp.GetValue(mo, null), CultureInfo.InvariantCulture);
-                            // ⚠️ 参照系必须取 OpLayoutGrid（三栏的共同祖先）。
-                            // 引线层是行的**兄弟**、不是祖先 —— 拿它做 TransformToAncestor
-                            // 会抛 "指定的 Visual 不是此 Visual 的上级"（改这版时就踩了）。
-                            // 引线层铺在三栏左上角，坐标原点与 OpLayoutGrid 相同，
-                            // 所以 _opDotCenters 里的坐标可以直接与这里的量值比。
-                            ctr = mel.TranslatePoint(new Point(vr, vr), grid);
+                            ctr = mel.TranslatePoint(new Point(vr, vr), stage);   // 与 _opDotCenters 同坐标系（舞台坐标）
 
                             menuPixelW = mel.Width; if (double.IsNaN(menuPixelW) || menuPixelW <= 0) menuPixelW = vr * 2;
                             menuPixelH = mel.Height; if (double.IsNaN(menuPixelH) || menuPixelH <= 0) menuPixelH = vr * 2;
 
-                            // 实际生效的缩放：⚠️ 必须量它，不能只信 _opFit 字段。
-                            // 改这一版时踩过：ApplyMenuFit 里写成 `if (fit < 1.0)` 才挂变换，
-                            // 允许放大时 fit = 2.36 走了 else 分支把变换清成 null ——
-                            // _opFit 报 2.36、图形却按 1.0 画，锚点全浮在图形外面一大圈，
-                            // 而所有读字段的断言照样 PASS。只有截图能看出来。
                             var rtg = mel.RenderTransform as TransformGroup;
                             if (rtg != null)
                             {
@@ -1722,7 +1337,10 @@ namespace WinLoop.UI
                             gotMenu = true;
                         }
                     }
-                    catch { }
+                    catch (Exception exMenu)
+                    {
+                        W("WARN: 读取菜单实例失败: " + exMenu.Message);
+                    }
 
                     double fitNow = 1.0;
                     try
@@ -1734,17 +1352,25 @@ namespace WinLoop.UI
                     catch { }
                     if (double.IsNaN(fitNow) || fitNow <= 0) fitNow = 1.0;
 
-                    // a) 行内边缘距中心（最小者）+ 锚点环实际半径（8 颗点里最远的那颗）。
-                    double innerDist = double.NaN, ringR = 0;
+                    // a) 锚点环半径 + 锚点圆点到最近下拉框的真实净距
+                    double innerDist = double.NaN, ringR = 0, minDotClear = double.PositiveInfinity;
                     if (gotMenu)
                     {
+                        var boxRectsInStage = new Rect[8];
                         for (int i = 0; i < 8; i++)
                         {
-                            if (rows[i] == null || rows[i].ActualWidth <= 0.5) continue;
-
-                            var rr = rows[i].TransformToAncestor(grid)
-                                .TransformBounds(new Rect(0, 0, rows[i].ActualWidth, rows[i].ActualHeight));
-                            double d = i >= 4 ? (ctr.X - rr.Right) : (rr.Left - ctr.X);
+                            if (combos[i] == null || combos[i].ActualWidth <= 0.5) continue;
+                            Rect rr;
+                            try
+                            {
+                                rr = combos[i].TransformToAncestor(stage)
+                                    .TransformBounds(new Rect(0, 0, combos[i].ActualWidth, combos[i].ActualHeight));
+                            }
+                            catch { continue; }
+                            boxRectsInStage[i] = rr;
+                            double nx = ctr.X < rr.Left ? rr.Left - ctr.X : (ctr.X > rr.Right ? ctr.X - rr.Right : 0);
+                            double ny = ctr.Y < rr.Top ? rr.Top - ctr.Y : (ctr.Y > rr.Bottom ? ctr.Y - rr.Bottom : 0);
+                            double d = Math.Sqrt(nx * nx + ny * ny);
                             if (double.IsNaN(innerDist) || d < innerDist) innerDist = d;
                         }
 
@@ -1760,6 +1386,16 @@ namespace WinLoop.UI
                                     double dx = arr[i].X - ctr.X, dy = arr[i].Y - ctr.Y;
                                     double d = Math.Sqrt(dx * dx + dy * dy);
                                     if (d > ringR) ringR = d;
+
+                                    for (int j = 0; j < 8; j++)
+                                    {
+                                        Rect rr = boxRectsInStage[j];
+                                        if (rr.Width <= 0) continue;
+                                        double nx = arr[i].X < rr.Left ? rr.Left - arr[i].X : (arr[i].X > rr.Right ? arr[i].X - rr.Right : 0);
+                                        double ny = arr[i].Y < rr.Top ? rr.Top - arr[i].Y : (arr[i].Y > rr.Bottom ? arr[i].Y - rr.Bottom : 0);
+                                        double dd = Math.Sqrt(nx * nx + ny * ny);
+                                        if (dd < minDotClear) minDotClear = dd;
+                                    }
                                 }
                             }
                         }
@@ -1768,27 +1404,24 @@ namespace WinLoop.UI
 
                     if (!gotMenu || double.IsNaN(innerDist) || ringR <= 0)
                     {
-                        W("FAIL: 取不到菜单中心/锚点环/行内边缘，无法验证锚点环是否侵入左右两列");
+                        W("FAIL: 取不到菜单中心/锚点环/选项框距离，无法验证锚点是否侵入选项框");
                         fail++;
                     }
-                    else if (ringR + dotRConst <= innerDist)
+                    else if (minDotClear >= dotRConst + 2.0)
                     {
                         W(string.Format(CultureInfo.InvariantCulture,
-                            "PASS: 锚点环未侵入左右两列 —— 锚点环半径 {0:0.#} + 选中态点半径 {1:0.#} ≤ 行内边缘距中心 {2:0.#}（余量 {3:0.#}）",
-                            ringR, dotRConst, innerDist, innerDist - ringR - dotRConst));
+                            "PASS: 锚点环未侵入选项框 —— 锚点环半径 {0:0.#}，锚点圆点距最近下拉框 {1:0.#}px（≥ 选中态点半径 {2:0.#} + 2）",
+                            ringR, minDotClear, dotRConst));
                     }
                     else
                     {
                         W(string.Format(CultureInfo.InvariantCulture,
-                            "FAIL: 锚点环越进行的内边缘 —— 半径 {0:0.#} + 点半径 {1:0.#} > {2:0.#}，"
-                            + "点会压到行上、引线退化成贴行短线", ringR, dotRConst, innerDist));
+                            "FAIL: 锚点圆点压到选项框 —— 最近净距 {0:0.#}px < 选中态点半径 {1:0.#} + 2",
+                            minDotClear, dotRConst));
                         fail++;
                     }
 
-                    // b) 菜单应当**用满**可用空间，且不多不少：
-                    //    期望值 = min(画布可用尺寸允许的比例, 锚点环约束允许的比例)。
-                    //    旧版固定乘 0.72（连 50px 半径的圆环也被缩到 36px）在这条上必然 FAIL ——
-                    //    这就是"又加了个固定缩小系数"的防回归钉子。
+                    // b) 菜单用满可用空间：期望 = min(画布可用尺寸, 选项框约束, 统一锚点环 93)
                     double expectFit = 1.0;
                     if (gotMenu && menuPixelW > 0 && menuPixelH > 0 && canvas.ActualWidth > 0)
                     {
@@ -1797,15 +1430,11 @@ namespace WinLoop.UI
                             (canvas.ActualWidth - padConst * 2) / menuPixelW,
                             (canvas.ActualHeight - padConst * 2) / menuPixelH);
                         double rowCap = (innerDist - gapConst - dotRConst) / drawnR;
-                        double ringCap = ringRConst / drawnR;   // 统一锚点环半径，通常比 rowCap 更紧
+                        double ringCap = ringRConst / drawnR;
                         expectFit = Math.Min(Math.Min(canvasLimit, rowCap), ringCap);
                         if (expectFit < 0.2) expectFit = 0.2;
                     }
 
-                    // b0) 报告的比例必须与**实际挂在元素上的缩放**一致。
-                    //     这条盯的是"字段对了但没生效"——改这一版时 ApplyMenuFit 只在 fit<1 时挂变换，
-                    //     允许放大后 _opFit=2.36 却把变换清成 null，图形按 1.0 画、
-                    //     锚点按 2.36 摆，读字段的断言全 PASS。只有量实际缩放能抓住它。
                     if (Math.Abs(actualScale - fitNow) <= 0.02)
                     {
                         W(string.Format(CultureInfo.InvariantCulture,
@@ -1815,8 +1444,8 @@ namespace WinLoop.UI
                     else
                     {
                         W(string.Format(CultureInfo.InvariantCulture,
-                            "FAIL: 菜单的显示比例**没有真正生效** —— RenderTransform {0:0.###} ≠ fit {1:0.###}"
-                            + "（锚点会按 fit 摆、图形按实际缩放画，两者错位）", actualScale, fitNow));
+                            "FAIL: 菜单的显示比例没有真正生效 —— RenderTransform {0:0.###} ≠ fit {1:0.###}",
+                            actualScale, fitNow));
                         fail++;
                     }
 
@@ -1825,23 +1454,23 @@ namespace WinLoop.UI
                         W(string.Format(CultureInfo.InvariantCulture,
                             "PASS: 中间菜单用满可用空间（fit {0:0.###} ≈ 期望 {1:0.###}）—— 不再有固定缩小系数",
                             fitNow, expectFit));
-                    }                    else if (fitNow < expectFit)
+                    }
+                    else if (fitNow < expectFit)
                     {
                         W(string.Format(CultureInfo.InvariantCulture,
-                            "FAIL: 菜单比可用空间允许的还小（fit {0:0.###} < 期望 {1:0.###}）—— "
-                            + "是不是又加了个固定缩小系数？（旧版 0.72 就是这么把圆环缩到 36px 的）",
+                            "FAIL: 菜单比可用空间允许的还小（fit {0:0.###} < 期望 {1:0.###}）",
                             fitNow, expectFit));
                         fail++;
                     }
                     else
                     {
                         W(string.Format(CultureInfo.InvariantCulture,
-                            "FAIL: 菜单超出可用空间（fit {0:0.###} > 期望 {1:0.###}）—— "
-                            + "锚点环可能已越进行内边缘或图形被画布裁掉", fitNow, expectFit));
+                            "FAIL: 菜单超出可用空间（fit {0:0.###} > 期望 {1:0.###}）",
+                            fitNow, expectFit));
                         fail++;
                     }
 
-                    // ② 卡片撑满整页（"面板吊在窗口里"的防回归）。
+                    // ② 卡片撑满整页
                     var pageScroll = FindByName(w, "OpPageScroll") as ScrollViewer;
                     var pageCard = FindByName(w, "OpPageCard") as Border;
                     if (pageScroll == null || pageCard == null)
@@ -1851,22 +1480,20 @@ namespace WinLoop.UI
                     }
                     else if (pageScroll.ViewportHeight <= 1)
                     {
-                        W("FAIL: 操作配置页的视口高度读不到（ViewportHeight ≤ 1），卡片高度无从验证");
+                        W("FAIL: 操作配置页的视口高度读不到（ViewportHeight ≤ 1）");
                         fail++;
                     }
                     else if (pageCard.ActualHeight < pageScroll.ViewportHeight - 2)
                     {
                         W(string.Format(CultureInfo.InvariantCulture,
-                            "FAIL: 卡片没撑满整页 —— 卡片高 {0:0.#} < 视口高 {1:0.#}（差 {2:0.#}px 会露在下面，"
-                            + "看着就是「面板吊在窗口里」）",
-                            pageCard.ActualHeight, pageScroll.ViewportHeight,
-                            pageScroll.ViewportHeight - pageCard.ActualHeight));
+                            "FAIL: 卡片没撑满整页 —— 卡片高 {0:0.#} < 视口高 {1:0.#}",
+                            pageCard.ActualHeight, pageScroll.ViewportHeight));
                         fail++;
                     }
                     else if (pageCard.ActualHeight > pageScroll.ViewportHeight + 2)
                     {
                         W(string.Format(CultureInfo.InvariantCulture,
-                            "FAIL: 卡片超出视口 —— 卡片高 {0:0.#} > 视口高 {1:0.#}，会凭空逼出一条滚动条",
+                            "FAIL: 卡片超出视口 —— 卡片高 {0:0.#} > 视口高 {1:0.#}，会凭空逼出滚动条",
                             pageCard.ActualHeight, pageScroll.ViewportHeight));
                         fail++;
                     }
@@ -1877,6 +1504,7 @@ namespace WinLoop.UI
                             pageCard.ActualHeight, pageScroll.ViewportHeight));
                     }
 
+                    // ③ 焦点联动
                     var probe = FindByName(w, "OpComboP3") as ComboBox;
                     if (probe == null)
                     {
@@ -1893,9 +1521,6 @@ namespace WinLoop.UI
 
                         if (!realFocus)
                         {
-                            // 窗口摆在离屏位置（-32000）时未必拿得到真实键盘焦点 ——
-                            // 退化成直接抛 GotFocus 路由事件，只验"事件有没有接上"。
-                            // 弱一档，但结果里会如实标出来，不假装等价。
                             try { probe.RaiseEvent(new RoutedEventArgs(UIElement.GotFocusEvent, probe)); } catch { }
                             Pump();
                         }
@@ -1909,8 +1534,6 @@ namespace WinLoop.UI
                         }
                         catch { }
 
-                        // 光看字段不够：字段对了但没重绘，界面上还是不会亮 ——
-                        // 顺带比一比"被聚焦那条引线"与"没聚焦那条"的画笔是否真的不一样。
                         bool repainted = false;
                         try
                         {
@@ -2657,27 +2280,6 @@ namespace WinLoop.UI
             using (var fs = File.Create(path)) enc.Save(fs);
 
             return path;
-        }
-
-        /// <summary>
-        /// 取一条引线（Path）的**终点** —— 即扇区端的锚点坐标。
-        /// 引线是「直线 → 圆角贝塞尔 → 直线」三段，最后一段必然是 LineSegment。
-        /// </summary>
-        private static bool TryGetConnectorEnd(System.Windows.Shapes.Path path, out Point end)
-        {
-            end = new Point(0, 0);
-
-            var geo = path == null ? null : path.Data as PathGeometry;
-            if (geo == null || geo.Figures.Count == 0) return false;
-
-            var fig = geo.Figures[0];
-            if (fig.Segments.Count == 0) return false;
-
-            var last = fig.Segments[fig.Segments.Count - 1] as LineSegment;
-            if (last == null) return false;
-
-            end = last.Point;
-            return true;
         }
 
         /// <summary>收集 TextBlock，同样走逻辑树 + 可视树双遍历。</summary>

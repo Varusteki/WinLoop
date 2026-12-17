@@ -183,21 +183,25 @@ namespace WinLoop.SystemIntegration
         /// </summary>
         public static void ApplyAutoStartSetting(bool enable)
         {
-            bool currentStatus = IsAutoStartEnabled();
+            if (enable)
+            {
+                if (!IsAutoStartEnabled())
+                {
+                    EnableAutoStart();
+                }
+                else
+                {
+                    // 迁移：V1.1 之前写入的是未加引号的路径，这里静默改写一次
+                    EnsureQuotedValue();
+                }
+                return;
+            }
 
-            if (enable && !currentStatus)
-            {
-                EnableAutoStart();
-            }
-            else if (enable && currentStatus)
-            {
-                // 迁移：V1.1 之前写入的是未加引号的路径，这里静默改写一次
-                EnsureQuotedValue();
-            }
-            else if (!enable && currentStatus)
-            {
-                DisableAutoStart();
-            }
+            // 关闭：**不能**先看 IsAutoStartEnabled() —— 它要求注册表路径与当前 exe 完全一致；
+            // 程序换过安装目录 / 升级换路径后，旧值虽然还在 Run 里，IsAutoStartEnabled 却返回 false，
+            // 于是旧的启动项永远清不掉（开机仍会尝试拉起旧程序）。
+            // 关闭时直接按值名删除，DisableAutoStart 在值不存在时本身就是无操作、返回成功。
+            DisableAutoStart();
         }
 
         /// <summary>

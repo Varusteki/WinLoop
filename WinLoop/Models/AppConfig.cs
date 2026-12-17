@@ -215,7 +215,12 @@ namespace WinLoop.Models
     {
         public bool Enabled { get; set; } = true;
         public XuanKongSiScheme Scheme { get; set; } = XuanKongSiScheme.Xiaohe;
-        public XuanKongSiTriggerKey TriggerKey { get; set; } = XuanKongSiTriggerKey.LeftShift;
+        /// <summary>
+        /// 默认触发键用合并档 Shift（左右 Shift 都算），与设置界面提供的
+        /// 「左右Alt / 左右Shift / 左右Ctrl」三档一致；旧配置里显式存了 LeftShift 的
+        /// 仍按单侧键生效，设置窗口保存时也不会擅自改成 Shift（见 ResolveXuanKongSiTriggerKeyForSave）。
+        /// </summary>
+        public XuanKongSiTriggerKey TriggerKey { get; set; } = XuanKongSiTriggerKey.Shift;
         public int HoldDurationMs { get; set; } = 300;
 
         // “悬空寺”展示内容设置

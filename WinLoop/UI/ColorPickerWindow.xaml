@@ -8,22 +8,26 @@
         TextOptions.TextFormattingMode="Ideal"
         TextOptions.TextRenderingMode="ClearType">
     <Window.Resources>
-        <!-- 与设置窗口保持同一套令牌语言，避免两个窗口像两个软件 -->
+        <!-- 与设置窗口保持同一套令牌语言（2026-12 随设置界面视觉刷新同步更新），
+             避免两个窗口像两个软件 -->
         <SolidColorBrush x:Key="CardBg"    Color="#FFFFFFFF"/>
-        <SolidColorBrush x:Key="WindowBg"  Color="#FFF7F7F7"/>
-        <SolidColorBrush x:Key="LineEdge"  Color="#FFE4E4E4"/>
-        <SolidColorBrush x:Key="TextMain"  Color="#FF1B1B1B"/>
-        <SolidColorBrush x:Key="TextSub"   Color="#FF5A5A5A"/>
-        <SolidColorBrush x:Key="TextFaint" Color="#FF8A8A8A"/>
+        <SolidColorBrush x:Key="WindowBg"  Color="#FFF3F5F9"/>
+        <SolidColorBrush x:Key="LineEdge"  Color="#FFE3E7EE"/>
+        <SolidColorBrush x:Key="TextMain"  Color="#FF1E2430"/>
+        <SolidColorBrush x:Key="TextSub"   Color="#FF5A6474"/>
+        <SolidColorBrush x:Key="TextFaint" Color="#FF8C95A5"/>
         <SolidColorBrush x:Key="Accent"    Color="#FF0F6CBD"/>
-        <SolidColorBrush x:Key="AccentHot" Color="#FF1A7AD1"/>
-        <SolidColorBrush x:Key="AccentDown" Color="#FF0B5AA0"/>
+        <SolidColorBrush x:Key="AccentHot" Color="#FF1B7FD6"/>
+        <SolidColorBrush x:Key="AccentDown" Color="#FF0B5A9E"/>
+        <SolidColorBrush x:Key="AccentSoft" Color="#FFE8F2FC"/>
+        <SolidColorBrush x:Key="InputEdge" Color="#FFD5DAE3"/>
+        <SolidColorBrush x:Key="InputEdgeHot" Color="#FFA9B2C0"/>
 
         <Style x:Key="FieldBorder" TargetType="Border">
             <Setter Property="Background" Value="{StaticResource CardBg}"/>
-            <Setter Property="BorderBrush" Value="#FFD0D0D0"/>
+            <Setter Property="BorderBrush" Value="{StaticResource InputEdge}"/>
             <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="CornerRadius" Value="4"/>
+            <Setter Property="CornerRadius" Value="6"/>
         </Style>
 
         <!-- 格式下拉：自绘模板，只保留「文字 + 右侧小箭头」。
@@ -38,16 +42,16 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="ComboBoxItem">
-                        <Border x:Name="Bd" Background="Transparent" CornerRadius="4" Margin="3,1">
+                        <Border x:Name="Bd" Background="Transparent" CornerRadius="5" Margin="3,1">
                             <ContentPresenter Margin="{TemplateBinding Padding}"
                                               VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#FFEAF2FB"/>
+                                <Setter TargetName="Bd" Property="Background" Value="#FFF3F6FA"/>
                             </Trigger>
                             <Trigger Property="IsSelected" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#FFE1EDFA"/>
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource AccentSoft}"/>
                                 <Setter Property="Foreground" Value="{StaticResource Accent}"/>
                                 <Setter Property="FontWeight" Value="Medium"/>
                             </Trigger>
@@ -70,18 +74,18 @@
                                                       RelativeSource={RelativeSource TemplatedParent}}">
                                 <ToggleButton.Template>
                                     <ControlTemplate TargetType="ToggleButton">
-                                        <Border x:Name="Bd" CornerRadius="4"
+                                        <Border x:Name="Bd" CornerRadius="6"
                                                 Background="{StaticResource CardBg}"
-                                                BorderBrush="#FFD0D0D0" BorderThickness="1">
+                                                BorderBrush="{StaticResource InputEdge}" BorderThickness="1">
                                             <Path x:Name="Arrow" Data="M 0 0 L 4 4 L 8 0"
-                                                  Stroke="#FF6A6A6A" StrokeThickness="1.6"
+                                                  Stroke="{StaticResource TextSub}" StrokeThickness="1.6"
                                                   StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                                                   HorizontalAlignment="Right" VerticalAlignment="Center"
                                                   Margin="0,0,10,0"/>
                                         </Border>
                                         <ControlTemplate.Triggers>
                                             <Trigger Property="IsMouseOver" Value="True">
-                                                <Setter TargetName="Bd" Property="BorderBrush" Value="#FFA9C7E8"/>
+                                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource InputEdgeHot}"/>
                                             </Trigger>
                                         </ControlTemplate.Triggers>
                                     </ControlTemplate>
@@ -101,13 +105,13 @@
                                    IsOpen="{TemplateBinding IsDropDownOpen}"
                                    PopupAnimation="Fade">
                                 <Border MinWidth="{TemplateBinding ActualWidth}"
-                                        MaxHeight="200" CornerRadius="6"
+                                        MaxHeight="200" CornerRadius="10"
                                         Background="{StaticResource CardBg}"
-                                        BorderBrush="#FFD0D0D0" BorderThickness="1"
-                                        Padding="0,4">
+                                        BorderBrush="{StaticResource LineEdge}" BorderThickness="1"
+                                        Padding="0,5">
                                     <Border.Effect>
-                                        <DropShadowEffect BlurRadius="10" ShadowDepth="1"
-                                                          Opacity="0.16" Color="#FF000000"/>
+                                        <DropShadowEffect BlurRadius="16" ShadowDepth="3"
+                                                          Opacity="0.16" Color="#FF1B2433"/>
                                     </Border.Effect>
                                     <ScrollViewer VerticalScrollBarVisibility="Auto"
                                                   HorizontalScrollBarVisibility="Disabled">
@@ -130,7 +134,7 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="Bd" CornerRadius="5"
+                        <Border x:Name="Bd" CornerRadius="6"
                                 Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}">
@@ -312,8 +316,8 @@
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
                 <Button x:Name="CancelButton" Content="取消" Margin="0,0,8,0"
                         Style="{StaticResource FooterButton}"
-                        Background="{StaticResource CardBg}" BorderBrush="#FFD0D0D0"
-                        Foreground="{StaticResource TextSub}" Click="CancelButton_Click"/>
+                        Background="{StaticResource CardBg}" BorderBrush="{StaticResource InputEdge}"
+                        Foreground="{StaticResource TextMain}" Click="CancelButton_Click"/>
                 <Button x:Name="OkButton" Content="确认"
                         Style="{StaticResource FooterButton}"
                         Background="{StaticResource Accent}" BorderBrush="{StaticResource Accent}"

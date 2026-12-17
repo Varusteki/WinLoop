@@ -23,11 +23,15 @@
              CardBg / LineEdge 之类在这里解析不到（会抛 XamlParseException）。
              只取本窗口用得上的几个，值保持与设置窗口一致。 -->
         <SolidColorBrush x:Key="CardBg"    Color="#FFFFFFFF"/>
-        <SolidColorBrush x:Key="LineEdge"  Color="#FFE0E0E0"/>
-        <SolidColorBrush x:Key="TextFaint" Color="#FF8A8A8A"/>
-        <SolidColorBrush x:Key="TextSub"   Color="#FF5A5A5A"/>
+        <SolidColorBrush x:Key="LineEdge"  Color="#FFE3E7EE"/>
+        <SolidColorBrush x:Key="TextFaint" Color="#FF8C95A5"/>
+        <SolidColorBrush x:Key="TextSub"   Color="#FF5A6474"/>
         <SolidColorBrush x:Key="Accent"    Color="#FF0F6CBD"/>
-        <SolidColorBrush x:Key="SegHover"  Color="#FFF2F6FB"/>
+        <!-- 分段控件（2026-12 视觉刷新）：浅灰凹槽 + 选中白药丸，
+             与设置窗口的冷调中性色一致；不再用整块蓝底选中。 -->
+        <SolidColorBrush x:Key="SegTrack"   Color="#FFEEF1F6"/>
+        <SolidColorBrush x:Key="SegHover"   Color="#FFE4E8EF"/>
+        <SolidColorBrush x:Key="SegEdge"    Color="#FFDDE2EA"/>
 
         <!-- 预览底色两档。**深色用纯黑**（不是深灰）：
              用户切深色是为了检查菜单在最苛刻的底色上还看不看得见，
@@ -50,16 +54,18 @@
             <Setter Property="FontSize" Value="12.5"/>
             <Setter Property="Foreground" Value="{StaticResource TextSub}"/>
             <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <!-- ⚠️ ControlTemplate 只能有一个直接子级（否则 MC3089），
-                         所以 ContentPresenter 必须藏在 Border 里。 -->
+                         所以 ContentPresenter 必须藏在 Border 里。
+                         选中态 = 白底药丸 + 主题蓝字；悬停 = 凹槽内略深一档的灰。 -->
                     <ControlTemplate TargetType="RadioButton">
                         <Border x:Name="Bd"
-                                Background="#FFFFFFFF"
-                                BorderBrush="{StaticResource LineEdge}"
+                                Background="Transparent"
+                                BorderBrush="Transparent"
                                 BorderThickness="1"
-                                CornerRadius="4">
+                                CornerRadius="7">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
@@ -67,9 +73,10 @@
                                 <Setter TargetName="Bd" Property="Background" Value="{StaticResource SegHover}"/>
                             </Trigger>
                             <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource Accent}"/>
-                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource Accent}"/>
-                                <Setter Property="Foreground" Value="#FFFFFFFF"/>
+                                <Setter TargetName="Bd" Property="Background" Value="#FFFFFFFF"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource SegEdge}"/>
+                                <Setter Property="Foreground" Value="{StaticResource Accent}"/>
+                                <Setter Property="FontWeight" Value="Medium"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -118,7 +125,7 @@
                  因为 ApplyPreviewFit 已把菜单缩到 8px 内边距以内。 -->
             <Border Name="PreviewBgBorder"
                     Width="300" Height="300"
-                    CornerRadius="6"
+                    CornerRadius="8"
                     Background="{StaticResource PreviewBgLight}"
                     HorizontalAlignment="Center">
                 <!-- 画布尺寸**写死**，不参与布局协商：
@@ -139,27 +146,31 @@
                  用途是检查菜单在深色壁纸或深色桌面上还看不看得清 —— 菜单自身颜色来自用户配置，
                  换底色只是换对照背景，**不会写进配置**。
                  选中态与画布底色统一由 SetPreviewBackground 收口（含跨窗口记忆）。 -->
-            <Grid Margin="0,12,0,0">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="*"/>
-                </Grid.ColumnDefinitions>
+            <!-- 底色切换放在浅灰凹槽里做成分段控件（2026-12 视觉刷新），
+                 分段整体宽 300 = 画布宽，左右边缘与画布对齐；凹槽内边距 3。 -->
+            <Border Background="{StaticResource SegTrack}" CornerRadius="10" Padding="3" Margin="0,12,0,0">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
 
-                <RadioButton x:Name="BgLightRadio" Grid.Column="0"
-                             GroupName="PreviewBg"
-                             Style="{StaticResource SegRadioStyle}"
-                             Content="白色背景" Tag="Light"
-                             Margin="0,0,5,0"
-                             IsChecked="True"
-                             Click="PreviewBackground_Click"/>
+                    <RadioButton x:Name="BgLightRadio" Grid.Column="0"
+                                 GroupName="PreviewBg"
+                                 Style="{StaticResource SegRadioStyle}"
+                                 Content="白色背景" Tag="Light"
+                                 Margin="0,0,3,0"
+                                 IsChecked="True"
+                                 Click="PreviewBackground_Click"/>
 
-                <RadioButton x:Name="BgDarkRadio" Grid.Column="1"
-                             GroupName="PreviewBg"
-                             Style="{StaticResource SegRadioStyle}"
-                             Content="黑色背景" Tag="Dark"
-                             Margin="5,0,0,0"
-                             Click="PreviewBackground_Click"/>
-            </Grid>
+                    <RadioButton x:Name="BgDarkRadio" Grid.Column="1"
+                                 GroupName="PreviewBg"
+                                 Style="{StaticResource SegRadioStyle}"
+                                 Content="黑色背景" Tag="Dark"
+                                 Margin="3,0,0,0"
+                                 Click="PreviewBackground_Click"/>
+                </Grid>
+            </Border>
         </StackPanel>
     </Border>
 </Window>

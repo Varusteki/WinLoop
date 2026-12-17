@@ -6,6 +6,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Documents;
 using System.Windows.Media;
+using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using System.Windows.Markup;
 using System.Windows.Threading;
@@ -27,6 +28,29 @@ namespace WinLoop.UI
         private RadialMenu _previewMenu;
 
         /// <summary>
+        /// 系统分屏修饰键是「即选即推」的（下拉一变立刻改运行态，不等保存），
+        /// 因此必须记住上次成功落盘的值：未保存关闭（取消 / 关闭按钮 / Alt+F4）时把它推回去。
+        /// 否则「取消」只撤销了磁盘配置，运行态却已经被改掉了。
+        /// </summary>
+        private SnapModifierKey _lastPersistedSnapModifier = SnapModifierKey.LeftAlt;
+
+        /// <summary>回填下拉期间置位，抑制 SelectionChanged 把「读配置」当成「改配置」推给运行态。</summary>
+        private bool _suppressSnapModifierPush;
+
+        /// <summary>
+        /// 回填「触发按键」时配置里的原始值（可能是 LeftShift 这类单侧键）。
+        /// 下拉只有「左右Alt / 左右Shift / 左右Ctrl」三档；保存时若用户没改这一档，
+        /// 必须保留原始单侧键，否则老配置里的"仅左 Shift"会在第一次保存后悄悄变成"左右都触发"。
+        /// </summary>
+        private XuanKongSiTriggerKey _loadedXuanKongSiTriggerKey = XuanKongSiTriggerKey.Shift;
+
+        /// <summary>用户是否亲手改过「触发按键」下拉（回填不算）。改过就按新选的档位保存，不再保留旧单侧键。</summary>
+        private bool _xuanKongSiTriggerKeyTouched;
+
+        /// <summary>回填「触发按键」下拉期间置位，避免把"读配置"记成"用户改过"。</summary>
+        private bool _suppressXuanKongSiKeyTracking;
+
+        /// <summary>
         /// 「效果预览」的衍生窗口 —— 紧贴设置窗口**可见右缘**、高度与母窗口的
         /// **可见框等高**（见 <see cref="MenuPreviewWindow"/>）。
         /// <para>
@@ -42,10 +66,10 @@ namespace WinLoop.UI
         /// <summary>「菜单样式」在 MainTabControl 里的页面索引 —— 预览只在这一页出现。</summary>
         private const int MenuStylePageIndex = 0;
 
-        /// <summary>「操作配置」在 MainTabControl 里的页面索引 —— 三栏布局只在这一页画。</summary>
+        /// <summary>「操作配置」在 MainTabControl 里的页面索引 —— 环形布局只在这一页画。</summary>
         private const int OpConfigPageIndex = 1;
 
-        // ==================== 操作配置页：三栏 + 折线引线 ====================
+        // ==================== 操作配置页：八向环形布局 + 放射短线 ====================
         //
         // 8 个选区**同时**列在菜单左右两侧（各 4 行），每行一个动作下拉框。
         // 数组下标 = MenuItemPosition 的整数值（0..7），与 XAML 里各行的 Tag 一致，
@@ -110,64 +134,16 @@ namespace WinLoop.UI
         private const double OpDotSelectedRadius = 5.0;
 
         /// <summary>
-        /// 锚点环统一落在图形**可见外缘之外**多少像素处。
+        /// 锚点环统一落在图形**可见外缘之外**多少像素处（可见半径上限）。
         /// <para>
-        /// 2026-09-22 第三轮：**八条引线的几何只由这一个数决定**，不再让各样式的菜单
-        /// 各自"把中间那列用满"。原因是一条硬约束 —— 行是等距的、锚点 y 是正弦分布的，
-        /// 两者只有在**垂直跨度相当时**才可能大范围对齐（对齐 = 该条引线退化成一段水平直线）。
-        /// 各样式 <c>DrawnRadius</c> 差一倍（圆环 50、八卦 85.5），若各按自己的空间放大，
-        /// 锚点环半径就会在 99～124 之间飘，行距却只有一个值 —— 圆环那版必然对不齐
-        /// （实测最大偏差 42.7px，线绕得最凶）。
-        /// </para>
-        /// <para>
-        /// 取值 93 是实测扫描出来的（见 tmp/opt_rows2/3/4.py）：它让四种样式的锚点环半径
-        /// 统一到 99，恰好落在"跨度匹配"点上 —— 12 段（4 条一段 + 4 条两段）为全局最优。
-        /// **上限由八卦决定**：画布 252 − 边距 16 → 元素半宽 ≤118，而八卦的 VisualRadius 是
-        /// 108（含 1.2 的外扩）→ 可见半径最多 93.4，所以 93 是四种样式**都**够得着的值。
-        /// </para>
-        /// <para>
-        /// ⚠️ 代价要认：圆环 / Headshot / 蜘蛛网原来是"各自把中间那列用满"
-        /// （可见半径 118 / 115.7 / 107.3），现在一律收到 93（−21% / −19% / −13%）。
-        /// 换来的是引线几何在四种样式下**完全一致**，而且最长竖段从 46px 级降到 19px 级
-        /// （不统一时圆环那版总甩出一段 46px 的长竖段 —— 实测 h=50/g=12/偏移 +10 的最好情况
-        /// 也只有总段 49、最长 45.7px）。
-        /// 这一页的菜单本来就是示意图、不承担"展示真实尺寸"的职责，所以按引线整齐来取舍。
+        /// 锚点环半径 = DrawnRadius × 显示缩放 + OpAnchorGap；把可见半径统一钉在 93，
+        /// 四种菜单样式的锚点环半径就都落在 99.0~99.4，八条放射短线长度因此一致。
+        /// 上限由八卦决定：画布 252 − 边距 16 → 可用半宽 118；八卦的 VisualRadius 是 108
+        /// （含 1.2 外扩），可见半径最多 93.4，所以 93 是四种样式都够得着的值。
         /// </para>
         /// </summary>
         private const double OpAnchorRingVisibleR = 93.0;
 
-        /// <summary>
-        /// 引线起点距下拉框朝内**边缘**留出的像素数（起点 x = 框边 ∓ 本值）。
-        /// <para>
-        /// 取 2 而不是 0：零点几像素的抗锯齿会让线头与框边糊在一起、显脏；
-        /// 也不能多留（试过 6px，屏幕上看着像线和框"断开"了 —— 那更像漏画）。
-        /// </para>
-        /// <para>
-        /// ⚠️ 起点 x 量的是**下拉框**、不是行 Border：行 Border 带内边距，比下拉框宽一圈，
-        /// 按行算会让线头悬在行的留白里（2026-09-22 踩过）。
-        /// </para>
-        /// </summary>
-        private const double OpEdgeGap = 2.0;
-
-        /// <summary>
-        /// 「竖直走廊」比锚点环再往外多少像素 —— 八条引线的折点全落在这一条竖线上。
-        /// <para>
-        /// 2026-09-22 第四轮（按用户标注的红线改）：起点固定在**下拉框侧边的中点**，
-        /// 于是"起点高度"不再可调，锚点 y 与它不等时就必须找一条竖直段走完差值。
-        /// 这条竖线不能贴在下拉框边上（那样像"线沿着框描边"），所以放到图形与下拉框之间、
-        /// 锚点环再往外的位置：<c>走廊 x = 菜单中心 ± (锚点环半径 + 本值)</c>。
-        /// </para>
-        /// <para>
-        /// 取 30 是按用户红线量的（红线走廊离菜单中心 129、锚点环半径 99 → 30）。
-        /// 它的作用：保证"走廊 → 锚点"这一小段水平线不会短到看不见 ——
-        /// 正左 / 正右那两个锚点正好顶在锚点环的左右极值上，接入段长度就等于本值。
-        /// </para>
-        /// <para>
-        /// ⚠️ 走廊由**锚点环半径**推导（而不是写死像素），窗口变窄时锚点环被
-        /// <see cref="ComputeOpFitCap"/> 收小，走廊会自动跟着往里走，不会挤到下拉框上。
-        /// </para>
-        /// </summary>
-        private const double OpCorridorLead = 30.0;
 
         /// <summary>
         /// 菜单缩放到画布时四边留的余量，防止描边正好贴住画布边缘被切掉半个像素。
@@ -202,9 +178,30 @@ namespace WinLoop.UI
                     App.Log("SettingsWindow constructed during startup; will be suppressed.");
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                App.Log("SettingsWindow startup-suppress probe error: " + ex.Message);
+            }
 
             InitializeComponent();
+
+            // 左侧导航底部的版本水印：取程序集版本（csproj 的 <Version>），不写死字符串，
+            // 发版时只改 csproj 一处，界面自动跟上。
+            try
+            {
+                var ver = typeof(SettingsWindow).Assembly.GetName().Version;
+                if (ver != null && NavVersionText != null)
+                {
+                    // 始终显示三段（csproj <Version>1.3.0</Version> → AssemblyVersion 1.3.0.0，
+                    // Build 恰为 0 也要显示成 v1.3.0，不能退成 v1.3）。
+                    NavVersionText.Text = string.Format("v{0}.{1}.{2}", ver.Major, ver.Minor, ver.Build);
+                }
+            }
+            catch (Exception ex)
+            {
+                App.Log("Compose nav version text error: " + ex.Message);
+            }
+
             _configManager = new ConfigManager();
             _menuFactory = new RadialMenuFactory();
             InitializeXuanKongSiControls();
@@ -216,9 +213,6 @@ namespace WinLoop.UI
 
             // 初始化操作配置下拉框
             InitializeActionCombos();
-
-            // 绑定 ComboBox 事件（选择变化与悬停）
-            BindPositionComboEvents();
 
             // 绑定整数文本框输入限制与事件
             BindIntegerTextBox(BasicOuterRadiusBox);
@@ -262,7 +256,10 @@ namespace WinLoop.UI
                 SpiderWebHighlightColorPickButton.Click += (s, e) => PickColorInto(SpiderWebHighlightColorBox, c => _config.SpiderWebMenuConfig.HighlightColor = c);
                 BaguaLineColorPickButton.Click += (s, e) => PickColorInto(BaguaLineColorBox, c => _config.BaguaMenuConfig.LineColor = c);
             }
-            catch { }
+            catch (Exception ex)
+            {
+                App.Log("Wire color picker buttons error: " + ex.Message);
+            }
 
             // 八角星「大小」滑块：拖动时同步百分比文案、写回配置并刷新预览
             try
@@ -273,27 +270,29 @@ namespace WinLoop.UI
                     UpdatePreview();
                 };
             }
-            catch { }
+            catch (Exception ex)
+            {
+                App.Log("Wire CSHeadshot scale slider error: " + ex.Message);
+            }
 
             // 加载配置
             LoadConfig();
-            
-            // 添加滑块值变化事件处理
-            AddSliderEventHandlers();
-            
+
+            // 记下磁盘上的修饰键值：之后任何未保存的改动在关窗时都回退到它
+            _lastPersistedSnapModifier = _config != null ? _config.SystemSnapModifier : SnapModifierKey.LeftAlt;
+
             // 添加按钮点击事件（使用新的安全处理器，避免旧版本残留）
             SaveButton.Click += OnSaveButton_Click_New;
             RestoreDefaultsButton.Click += RestoreDefaultsButton_Click;
 
             // 「取消」：不落盘直接关窗。
-            // 本窗口原本就不在 Closing 里自动保存，只有点「确定」才写盘，
-            // 所以取消语义天然成立 —— 不需要额外的回滚逻辑。
+            // 磁盘配置天然不落盘（只有点「确定」才写），但系统分屏修饰键是即选即推的，
+            // 由 Closing 里的 RevertUnpersistedSystemSnapModifier() 把运行态退回上次落盘值。
             if (CancelButton != null)
             {
                 CancelButton.Click += (s, e) =>
                 {
-                    try { App.Log("Settings cancelled by user; nothing persisted."); }
-                    catch { }
+                    App.Log("Settings cancelled by user; nothing persisted.");
                     this.Close();
                 };
             }
@@ -301,12 +300,20 @@ namespace WinLoop.UI
             try
             {
                 XuanKongSiContentCombo.SelectionChanged += (s, e) => UpdateXuanKongSiPanels();
-                XuanKongSiKeyCombo.SelectionChanged += (s, e) => UpdateXuanKongSiOperationHint();
+                XuanKongSiKeyCombo.SelectionChanged += (s, e) =>
+                {
+                    // 只有用户亲手改过档位才按新档位保存；回填期间不算改动
+                    if (!_suppressXuanKongSiKeyTracking) _xuanKongSiTriggerKeyTouched = true;
+                    UpdateXuanKongSiOperationHint();
+                };
                 XuanKongSiEnabledCheck.Checked += (s, e) => UpdateXuanKongSiOperationHint();
                 XuanKongSiEnabledCheck.Unchecked += (s, e) => UpdateXuanKongSiOperationHint();
                 XuanKongSiPickImageButton.Click += XuanKongSiPickImageButton_Click;
             }
-            catch { }
+            catch (Exception ex)
+            {
+                App.Log("Wire XuanKongSi control events error: " + ex.Message);
+            }
             
             // 添加菜单样式选择事件
             BasicRadialRadio.Checked += MenuStyle_Checked;
@@ -348,10 +355,11 @@ namespace WinLoop.UI
                 }
             };
             
-            // 窗口关闭时停止定时器
+            // 窗口关闭时停止定时器，并把未保存的即推项回退到上次落盘值
             this.Closing += (s, e) =>
             {
                 _highlightCycleTimer?.Stop();
+                RevertUnpersistedSystemSnapModifier();
             };
 
             // 母窗口关闭 → 衍生窗口一并关掉。
@@ -384,7 +392,10 @@ namespace WinLoop.UI
                         this.Close();
                     }
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    App.Log("Suppressed auto-close error: " + ex.Message);
+                }
             };
         }
 
@@ -538,7 +549,7 @@ namespace WinLoop.UI
                     }
                 }
 
-                // 三栏布局一旦落定就重算引线。切页那一刻所有控件尺寸都是 0，
+                // 环形舞台布局一旦落定就重算引线。切页那一刻所有控件尺寸都是 0，
                 // 只有布局跑完才知道每行的边缘在哪、菜单中心在哪。
                 if (OpLayoutGrid != null)
                 {
@@ -563,12 +574,6 @@ namespace WinLoop.UI
             {
                 App.Log("BindOpActionRows error: " + ex.Message);
             }
-        }
-
-        private void BindPositionComboEvents()
-        {
-            // 事件已在 XAML 里以 SelectionChanged="OpActionCombo_SelectionChanged" 直接挂好，
-            // 8 个下拉框共用同一个处理函数（各自用 Tag 携带自己的位置索引）。
         }
 
         private void InitializeXuanKongSiControls()
@@ -630,11 +635,18 @@ namespace WinLoop.UI
         /// 修饰键下拉即选即推送。与 TriggerDelay（文本框、打完一串数字才算一个值）
         /// 不同：下拉一次 SelectionChanged 就是一个确定值，改完不等保存就能出去试
         /// 分屏效果，行为可预期。config 本身仍在 SaveConfig 落盘，这里只推运行态。
+        /// <para>
+        /// ⚠️ 两条边界：① 回填配置时会触发 SelectionChanged，必须被
+        /// <see cref="_suppressSnapModifierPush"/> 拦住（否则打开设置窗口本身就在改运行态）；
+        /// ② 未保存关闭时由 <see cref="RevertUnpersistedSystemSnapModifier"/> 把运行态退回
+        /// 上次落盘值，保证「取消」语义完整。
+        /// </para>
         /// </summary>
         private void SystemSnapModifierCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
             try
             {
+                if (_suppressSnapModifierPush) return;
                 if (SystemSnapModifierCombo.SelectedValue is SnapModifierKey key)
                 {
                     App.UpdateSystemSnapModifier(key);
@@ -643,6 +655,27 @@ namespace WinLoop.UI
             catch (Exception ex)
             {
                 App.Log("SystemSnapModifierCombo_SelectionChanged error: " + ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// 把「即选即推」的系统分屏修饰键退回上次成功保存的值。
+        /// 只在关窗（Closing）时调用：拖过下拉但没点「确定」的改动不应留在运行态。
+        /// </summary>
+        private void RevertUnpersistedSystemSnapModifier()
+        {
+            try
+            {
+                if (SystemSnapModifierCombo == null) return;
+                if (SystemSnapModifierCombo.SelectedValue is SnapModifierKey selected
+                    && selected != _lastPersistedSnapModifier)
+                {
+                    App.UpdateSystemSnapModifier(_lastPersistedSnapModifier);
+                }
+            }
+            catch (Exception ex)
+            {
+                App.Log("RevertUnpersistedSystemSnapModifier error: " + ex.Message);
             }
         }
 
@@ -765,7 +798,10 @@ namespace WinLoop.UI
                 // 切回图片模式时预览可能还没装（首次打开窗口走这条路径），补一次
                 if (type == XuanKongSiContentType.Image) UpdateXuanKongSiImagePreview();
             }
-            catch { }
+            catch (Exception ex)
+            {
+                App.Log("UpdateXuanKongSiPanels error: " + ex.Message);
+            }
         }
 
         /// <summary>
@@ -787,7 +823,9 @@ namespace WinLoop.UI
                 var key = XuanKongSiTriggerKey.Alt;
                 if (XuanKongSiKeyCombo != null && XuanKongSiKeyCombo.SelectedValue is XuanKongSiTriggerKey k)
                 {
-                    key = k;
+                    // 与保存同一套换算：老配置是 LeftShift 且用户没改档位时，提示也必须写「左Shift」，
+                    // 不能显示成「左右Shift」（实际只监听左侧）。
+                    key = ResolveXuanKongSiTriggerKeyForSave(k, _loadedXuanKongSiTriggerKey, _xuanKongSiTriggerKeyTouched);
                 }
 
                 var keyLabel = FormatXuanKongSiTriggerKey(key);
@@ -811,7 +849,33 @@ namespace WinLoop.UI
                     XuanKongSiInfoIcon.ToolTip = text;
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                App.Log("UpdateXuanKongSiOperationHint error: " + ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// 把下拉选中的「左右X」档位换算回要写进配置的触发键。
+        /// 配置里同一类键有两种写法：合并档（Alt/Shift/Ctrl，左右都算）与单侧键
+        /// （LeftShift/RightShift 等，老版本默认值就是单侧）。若用户没有亲手改过下拉、
+        /// 且档位与加载时的原始值同类（如加载 LeftShift、下拉显示「左右Shift」），保留原始单侧键，
+        /// 避免"仅左键"在第一次保存后被悄悄扩大；用户改选过档位则一律按新档位保存
+        /// （界面选项不含 LeftWin/RightWin，这类历史值会在此归并为合并档）。
+        /// </summary>
+        private static XuanKongSiTriggerKey ResolveXuanKongSiTriggerKeyForSave(
+            XuanKongSiTriggerKey selected, XuanKongSiTriggerKey original, bool userChangedSelection)
+        {
+            if (userChangedSelection) return selected;
+
+            bool sameFamily =
+                (selected == XuanKongSiTriggerKey.Alt
+                    && (original == XuanKongSiTriggerKey.LeftAlt || original == XuanKongSiTriggerKey.RightAlt))
+                || (selected == XuanKongSiTriggerKey.Shift
+                    && (original == XuanKongSiTriggerKey.LeftShift || original == XuanKongSiTriggerKey.RightShift))
+                || (selected == XuanKongSiTriggerKey.Ctrl
+                    && (original == XuanKongSiTriggerKey.LeftCtrl || original == XuanKongSiTriggerKey.RightCtrl));
+            return sameFamily ? original : selected;
         }
 
         private static string FormatXuanKongSiTriggerKey(XuanKongSiTriggerKey key)
@@ -989,7 +1053,10 @@ namespace WinLoop.UI
                     if (any != null && any.Length > 0) return any[0];
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                App.Log("ResolvePreviewImagePath error: " + ex.Message);
+            }
 
             return null;
         }
@@ -1001,7 +1068,10 @@ namespace WinLoop.UI
                 XuanKongSiImagePreview.Source = null;
                 XuanKongSiImagePreviewBorder.Visibility = Visibility.Collapsed;
             }
-            catch { }
+            catch (Exception ex)
+            {
+                App.Log("HideImagePreview error: " + ex.Message);
+            }
         }
 
         /// <summary>
@@ -1061,7 +1131,11 @@ namespace WinLoop.UI
                     scale = SizingScale.FromVisual(this);
                     if (double.IsNaN(scale) || double.IsInfinity(scale) || scale <= 0) scale = 1.0;
                 }
-                catch { }
+                catch
+                {
+                    // 视觉树还没挂接时取不到 DPI：按 100% 兜底，属预期降级，不记日志
+                    scale = 1.0;
+                }
                 meta.DpiScale = scale;
 
                 if (!parsed)
@@ -1157,12 +1231,27 @@ namespace WinLoop.UI
                 if (tb == null) return;
                 if (string.IsNullOrWhiteSpace(tb.Text)) tb.Text = "0";
 
-                // 更新配置并刷新预览
-                if (_config != null)
+                // 更新配置并刷新预览。
+                // ⚠️ 8 个数字输入框必须逐一映射：早先只回写了圆环外/内半径与触发时长 3 个，
+                // 蜘蛛网、八卦的字段改了不刷新预览，必须点「确定」才生效 —— 同一页两种手感。
+                if (_config != null && int.TryParse(tb.Text, out int value))
                 {
-                    if (tb == BasicOuterRadiusBox && int.TryParse(tb.Text, out var v1)) _config.BasicRadialMenuConfig.OuterRadius = v1;
-                    if (tb == BasicInnerRadiusBox && int.TryParse(tb.Text, out var v2)) _config.BasicRadialMenuConfig.InnerRadius = v2;
-                    if (tb == TriggerDelayBox && int.TryParse(tb.Text, out var v7)) _config.TriggerDelay = v7;
+                    if (tb == BasicOuterRadiusBox) _config.BasicRadialMenuConfig.OuterRadius = value;
+                    else if (tb == BasicInnerRadiusBox) _config.BasicRadialMenuConfig.InnerRadius = value;
+                    else if (tb == TriggerDelayBox) _config.TriggerDelay = value;
+                    else if (tb == SpiderWebRadiusBox) _config.SpiderWebMenuConfig.OuterRadius = value;
+                    else if (tb == SpiderWebRingsBox) _config.SpiderWebMenuConfig.Rings = value;
+                    else if (tb == BaguaRadiusBox) _config.BaguaMenuConfig.OuterRadius = value;
+                    else if (tb == BaguaSectorTransparencyBox) _config.BaguaMenuConfig.SectorTransparency = value;
+                    else if (tb == BaguaHighlightTransparencyBox) _config.BaguaMenuConfig.HighlightTransparency = value;
+
+                    // 圆环的环宽是派生值：保存时本来就是 Outer − Inner，这里同步算一次，
+                    // 否则失焦后的预览仍按旧环宽绘制。
+                    if (tb == BasicOuterRadiusBox || tb == BasicInnerRadiusBox)
+                    {
+                        _config.BasicRadialMenuConfig.Thickness =
+                            _config.BasicRadialMenuConfig.OuterRadius - _config.BasicRadialMenuConfig.InnerRadius;
+                    }
                 }
 
                 UpdatePreview();
@@ -1240,7 +1329,10 @@ namespace WinLoop.UI
                     _config.BasicRadialMenuConfig.Thickness = _config.BasicRadialMenuConfig.OuterRadius - _config.BasicRadialMenuConfig.InnerRadius;
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                App.Log("EnsureThicknessFallback error: " + ex.Message);
+            }
         }
 
         /// <summary>
@@ -1423,6 +1515,10 @@ namespace WinLoop.UI
                 }
                 var sp = _config.XuanKongSi;
                 XuanKongSiEnabledCheck.IsChecked = sp.Enabled;
+                // 记下原始单侧键（LeftShift 等）；回填期间不算"用户改过档位"
+                _loadedXuanKongSiTriggerKey = sp.TriggerKey;
+                _xuanKongSiTriggerKeyTouched = false;
+                _suppressXuanKongSiKeyTracking = true;
                 try
                 {
                     var tk = sp.TriggerKey;
@@ -1432,19 +1528,33 @@ namespace WinLoop.UI
                     else if (tk == XuanKongSiTriggerKey.LeftWin || tk == XuanKongSiTriggerKey.RightWin) tk = XuanKongSiTriggerKey.Alt;
                     XuanKongSiKeyCombo.SelectedValue = tk;
                 }
-                catch
+                catch (Exception ex)
                 {
+                    App.Log("Populate XuanKongSi trigger key error: " + ex.Message);
                     XuanKongSiKeyCombo.SelectedValue = XuanKongSiTriggerKey.Alt;
+                }
+                finally
+                {
+                    _suppressXuanKongSiKeyTracking = false;
                 }
                 // Web mode removed: coerce to Text for display.
                 var ct = sp.ContentType == XuanKongSiContentType.Web ? XuanKongSiContentType.Text : sp.ContentType;
                 XuanKongSiContentCombo.SelectedValue = ct;
 
                 // 回填系统分屏修饰键（老配置无此字段时 ConfigManager 已兜底为 LeftAlt）。
-                // 回填触发的 SelectionChanged 会顺带推送一次当前值，幂等无害。
+                // ⚠️ 回填触发的 SelectionChanged 必须压住：否则打开设置窗口（或「恢复默认」）
+                // 就会把运行态改掉，即使用户随后点「取消」也回不来。
                 if (SystemSnapModifierCombo != null)
                 {
-                    SystemSnapModifierCombo.SelectedValue = _config.SystemSnapModifier;
+                    _suppressSnapModifierPush = true;
+                    try
+                    {
+                        SystemSnapModifierCombo.SelectedValue = _config.SystemSnapModifier;
+                    }
+                    finally
+                    {
+                        _suppressSnapModifierPush = false;
+                    }
                 }
 
                 try
@@ -1452,7 +1562,10 @@ namespace WinLoop.UI
                     // Load Markdown (backward compatible with old FlowDocument XAML saved previously)
                     XuanKongSiTextEditor.Text = TryConvertFlowDocumentXamlToPlainText(sp.TextXaml);
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    App.Log("Load XuanKongSi text error: " + ex.Message);
+                }
 
                 // 图片文件名标签与预览图由 UpdateXuanKongSiImagePreview 统一刷新
                 //（在 UpdateXuanKongSiPanels 里被调用）—— 单一状态来源，避免两处不一致。
@@ -1530,20 +1643,20 @@ namespace WinLoop.UI
         {
             try
             {
-                var accent = TryFindResource("Accent") as Brush ?? Brushes.DodgerBlue;
                 var accentSoft = TryFindResource("AccentSoft") as Brush ?? Brushes.Transparent;
 
                 for (int i = 0; i < 8; i++)
                 {
                     bool on = i == _selectedSectorIndex;
 
-                    // 行内没有位置文字了，选中态只能靠"整行的底与框"表达 ——
-                    // 所以底色 + 1px 框都在这里给（框始终占位，见 OpRowStyle 的注释）。
+                    // 行内没有位置文字，选中态用"整块浅蓝底"表达（2026-12-17 第六轮）：
+                    // 1px 边框仍常驻占位但染成同色，不再叠加第二圈蓝描边 ——
+                    // 焦点在下拉框上时框自身已有蓝色描边，行再描一圈会变成"框中框"。
                     var row = _opRows[i];
                     if (row != null)
                     {
                         row.Background = on ? accentSoft : Brushes.Transparent;
-                        row.BorderBrush = on ? accent : Brushes.Transparent;
+                        row.BorderBrush = on ? accentSoft : Brushes.Transparent;
                     }
 
                     PaintOpConnector(i, on);
@@ -1565,34 +1678,44 @@ namespace WinLoop.UI
 
             try
             {
-                var brush = on
-                    ? (TryFindResource("Accent") as Brush ?? Brushes.DodgerBlue)
-                    : (TryFindResource("OpConnectorLine") as Brush ?? Brushes.Silver);
-                double thickness = on ? 1.8 : 1.3;
+                // 未选中 = 1.6px 钢灰细线 + 6px 实心锚点；选中 = 2.2px Accent + 同色柔光，
+                // 锚点放大到 10px 并加 2px 白环，像一颗发光的关节。
+                var accentBrush = TryFindResource("Accent") as SolidColorBrush;
+                var accentColor = accentBrush != null ? accentBrush.Color : Color.FromRgb(0x0F, 0x6C, 0xBD);
+                var accent = accentBrush != null ? (Brush)accentBrush : Brushes.DodgerBlue;
+                var idle = TryFindResource("OpConnectorLine") as Brush ?? Brushes.Silver;
 
                 var line = _opLines[index];
                 if (line != null)
                 {
-                    line.Stroke = brush;
-                    line.StrokeThickness = thickness;
+                    line.Stroke = on ? accent : idle;
+                    line.StrokeThickness = on ? 2.2 : 1.6;
+                    line.Effect = on
+                        ? new DropShadowEffect { BlurRadius = 8, ShadowDepth = 0, Opacity = 0.5, Color = accentColor }
+                        : null;
                 }
 
-                // 锚点做成**实心小圆点**（选中时略放大）。
-                // 早先是"白底 + 同色描边"的空心点，但锚点本来就落在图形**之外**的空白区，
-                // 空心在白卡上等于每个位置留了个小洞，8 个散布在菜单周围像是杂质。
-                // 放大要连着挪左上角 —— Canvas 定位的是元素左上角，不是中心。
+                // 锚点做成实心小圆点（选中时放大并加白环）。Canvas 定位元素左上角，放大要连着挪。
                 var dot = _opDots[index];
                 if (dot != null)
                 {
-                    dot.Fill = brush;
-                    double d = on ? 10.0 : 7.0;
+                    dot.Fill = on ? accent : idle;
+                    dot.Stroke = on ? Brushes.White : null;
+                    dot.StrokeThickness = on ? 2.0 : 0.0;
+                    dot.Effect = on
+                        ? new DropShadowEffect { BlurRadius = 7, ShadowDepth = 0, Opacity = 0.42, Color = accentColor }
+                        : null;
+                    double d = on ? 10.0 : 6.0;
                     dot.Width = d;
                     dot.Height = d;
                     Canvas.SetLeft(dot, _opDotCenters[index].X - d / 2.0);
                     Canvas.SetTop(dot, _opDotCenters[index].Y - d / 2.0);
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                App.Log("PaintOpConnector error: " + ex.Message);
+            }
         }
 
         /// <summary>
@@ -1630,7 +1753,10 @@ namespace WinLoop.UI
                 {
                     _config.BasicRadialMenuConfig.Thickness = _config.BasicRadialMenuConfig.OuterRadius - _config.BasicRadialMenuConfig.InnerRadius;
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    App.LogVerbose("SaveConfig thickness sync error: " + ex.Message);
+                }
                 // 保存颜色设置（简单写入，期望为 #RRGGBB）
                 _config.BasicRadialMenuConfig.RingColor = BasicRingColorBox.Text.Trim();
                 _config.BasicRadialMenuConfig.HighlightColor = BasicHighlightColorBox.Text.Trim();
@@ -1673,7 +1799,10 @@ namespace WinLoop.UI
                 }
                 var sp = _config.XuanKongSi;
                 sp.Enabled = XuanKongSiEnabledCheck.IsChecked == true;
-                if (XuanKongSiKeyCombo.SelectedValue is XuanKongSiTriggerKey key) sp.TriggerKey = key;
+                if (XuanKongSiKeyCombo.SelectedValue is XuanKongSiTriggerKey key)
+                {
+                    sp.TriggerKey = ResolveXuanKongSiTriggerKeyForSave(key, _loadedXuanKongSiTriggerKey, _xuanKongSiTriggerKeyTouched);
+                }
                 var contentType = XuanKongSiContentType.Image;
                 if (XuanKongSiContentCombo.SelectedValue is XuanKongSiContentType ct2) contentType = ct2;
                 // Web mode removed: never persist Web.
@@ -1685,7 +1814,10 @@ namespace WinLoop.UI
                 {
                     sp.TextXaml = (XuanKongSiTextEditor.Text ?? string.Empty);
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    App.LogVerbose("SaveConfig XuanKongSi text error: " + ex.Message);
+                }
             }
             catch (Exception ex)
             {
@@ -1864,14 +1996,6 @@ namespace WinLoop.UI
                 _config.MenuStyle == MenuStyle.SpiderWeb ? Visibility.Visible : Visibility.Collapsed;
             BaguaConfigGrid.Visibility =
                 _config.MenuStyle == MenuStyle.Bagua ? Visibility.Visible : Visibility.Collapsed;
-
-            // 圆环的配色单独放了一张卡片（尺寸与配色分组显示），
-            // 可见性必须跟 BasicRadialConfigGrid 一致 —— 否则切到其它样式时
-            // 尺寸面板收起了、配色面板还留在屏幕上，等于在展示无效参数。
-            if (BasicColorCard != null)
-            {
-                BasicColorCard.Visibility = isBasic ? Visibility.Visible : Visibility.Collapsed;
-            }
         }
 
         /// <summary>
@@ -2204,7 +2328,7 @@ namespace WinLoop.UI
         /// <summary>
         /// 让「操作配置」页的卡片**撑满整页高度**。
         /// <para>
-        /// 这一页只有中间一组三栏，卡片若按内容高度排就只在页面顶部占一条、下面空一大片
+        /// 这一页只有一组环形布局，卡片若按内容高度排就只在页面顶部占一条、下面空一大片
         /// （用户 2026-09-22 反馈"面板在整个设置窗口吊着不美观"）。
         /// </para>
         /// <para>
@@ -2263,7 +2387,7 @@ namespace WinLoop.UI
         }
 
         /// <summary>
-        /// 重绘「操作配置」页的菜单本体（三栏里的中栏）。
+        /// 重绘「操作配置」页的菜单本体（环形舞台中央的画布）。
         /// <para>
         /// 与「菜单样式」页的预览共用同一套 DIP 基准（都是直接画配置值），
         /// 但**是两个独立的菜单实例**：那一页跑循环高亮动画、这一页高亮的是用户选中的扇区，
@@ -2380,158 +2504,87 @@ namespace WinLoop.UI
         }
 
         /// <summary>
-        /// 按当前布局重算三栏引线：下拉框**侧边中点** → 水平引出 → 竖直走廊 → 水平接入 → 锚点。
+        /// 按当前布局重算 8 条放射引线（2026-12-17 第七轮：八向环形布局 / 方案 A）。
         /// <para>
-        /// 几何契约（三栏各自的位置见 SettingsWindow.xaml 的 OpLayoutGrid）：
-        /// ① **终点钉在下拉框朝内一侧、侧边的正中间**（用户 2026-09-22 明确要求）——
-        ///    起点 x = 框边 ∓ <see cref="OpEdgeGap"/>、起点 y = 框侧边中点；
-        /// ② 起点与锚点同高 → **一段水平直线**；否则 → **横 + 竖 + 横**三段
-        ///    （竖段落在两列各一条的**走廊**上，见 <see cref="OpCorridorLead"/>）。
-        /// 全程只有水平 / 垂直两种方向（正交肘线，见 <see cref="BuildOpConnectorGeometry"/>）。
+        /// 布局：8 个紧凑选项框（外框 142×40）按扇区方向环绕菜单 —— 正上/正下距中心 160、
+        /// 正左/正右距中心 196、四角在 (±114,±114)。坐标写在 SettingsWindow.xaml 的 OpRingStage 里。
         /// </para>
         /// <para>
-        /// 演进史（四轮，别把前几轮的方案拿回来）：
-        /// ① "水平引出 + 一条斜线直达" —— 斜段长短倾角各行不同、正上正下还会甩出上百像素的长斜线，
-        /// 整体像往外发散的一簇线；
-        /// ② 三段正交、走廊紧贴图形 —— 方向齐了，但走廊太靠里，竖段紧擦图案；
-        /// ③ "起点沿行边缘滑动 + 两段（竖→横）"，走廊取消 —— 段数从 24 降到 12，
-        /// 但起点会滑到**下拉框的上下角**上（锚点离行中心 40px、行程只有 21px），
-        /// 看着不像从这一行引出来的；
-        /// ④ 本版：起点回到**下拉框侧边中点**、走廊回归 —— 段数回升到 24，换"每条线都
-        /// 明明白白从自己那一行的正中间出来"。折点始终是**直角**（用户要求不做圆角）。
+        /// 每条引线只是一段**放射方向直线**：从锚点（半径 anchorR = DrawnRadius×fit + 6）
+        /// 沿扇区中心方向直达下拉框矩形的边缘 —— 射线必经框中心（框就摆在该方向上），
+        /// 所以"腿"与框天然对齐。无折点、无曲线、无走廊；框就是腿尖。
         /// </para>
         /// <para>
-        /// 锚点落在图形**可见外缘之外**：这样从侧面过来的线全程在空白区走，
-        /// 不会横穿相邻扇区（放进图形内部就会，看着像"连错了"）。
-        /// 锚点环的半径 = <see cref="RadialMenu.DrawnRadius"/> × 显示缩放 + <see cref="OpAnchorGap"/>
-        /// —— 用**可见外缘**而不是 VisualRadius（后者含样式留白，锚点会浮起来）。
-        /// </para>
-        /// <para>
-        /// 显示缩放也在这里定：菜单按真实尺寸画，只有"锚点环将要越进行的内边缘"时才收小，
-        /// 上限由实测的行内边缘反解（<see cref="ComputeOpFitCap"/>）——
-        /// 因为 8 行的真实位置只有布局跑完才拿得到，这比 <see cref="UpdateOpPreview"/> 早不了。
-        /// </para>
-        /// <para>
-        /// ⚠️ 行内不再有位置文字（2026-09-22 按用户要求去掉），所以"这条线属于哪一行"
-        /// 只能从这条线的**起点位置**读出来 —— 起点必须是下拉框侧边的**中点**，
-        /// 一旦被挪到框角或框外，"哪一行是哪个位置"就无从读起。
-        /// 自检里的方向角断言是这一页唯一的正确性保障（见 CheckOperationConfigLayout）。
+        /// 显示缩放上限仍取 min(不越进场内最近选项框, 统一锚点环 93/drawnR)。
+        /// 引线层在 OpRingStage 里排最底层（XAML 顺序），线头被框体压住，接缝干净。
         /// </para>
         /// </summary>
         private void UpdateOpConnectors()
         {
             try
             {
-                if (OpConnectorLayer == null || OpLayoutGrid == null) return;
+                if (OpConnectorLayer == null || OpLayoutGrid == null || OpRingStage == null) return;
 
                 OpConnectorLayer.Children.Clear();
                 for (int k = 0; k < 8; k++) { _opLines[k] = null; _opDots[k] = null; }
 
                 if (_opPreviewMenu == null || !ShouldShowOpPreview()) return;
 
-                // ⚠️ 尺寸判据用 OpLayoutGrid，不用引线层自己的 ActualWidth。
-                // 两者同尺寸（引线层铺满三栏），但 OpLayoutGrid 是布局的直接结果、
-                // 在 SizeChanged 回调里也**一定**已经是新值；而 Canvas 作为"零期望尺寸"
-                // 的容器，Arrange 可能晚于 Grid 的 SizeChanged 一步，那时读到的还是 0。
-                if (OpLayoutGrid.ActualWidth <= 0 || OpLayoutGrid.ActualHeight <= 0) return;
+                if (OpRingStage.ActualWidth <= 0 || OpRingStage.ActualHeight <= 0) return;
                 if (OpPreviewCanvas == null || OpPreviewCanvas.ActualWidth <= 0) return;
 
                 double visualR = _opPreviewMenu.VisualRadius;
                 if (double.IsNaN(visualR) || visualR <= 0) return;
 
-                // 菜单中心（OpLayoutGrid 坐标系）。
-                // ⚠️ 走 TranslatePoint，不要自己按"画布中心"算：各样式的 Width 未必等于
-                // VisualRadius×2（蜘蛛网/八卦都带绘制外扩），自己算会在这些样式上整体偏掉。
+                // 菜单中心：在 OpRingStage 坐标系里取（引线层铺满舞台且原点为 (0,0)，坐标与之一致）。
                 Point center;
                 try
                 {
-                    center = _opPreviewMenu.TranslatePoint(_opPreviewMenu.VisualCenter, OpLayoutGrid);
+                    center = _opPreviewMenu.TranslatePoint(_opPreviewMenu.VisualCenter, OpRingStage);
                 }
                 catch
                 {
                     return;   // 元素还没进可视树
                 }
 
-                // 锚点环贴着**看得见的边**放：用 DrawnRadius 而不是 VisualRadius ——
-                // 后者含各样式为定位/标签预留的外扩（蜘蛛网 1.1、八卦 1.2、八角星 1.02），
-                // 照着它放 8 颗点会浮在留白里，而且各样式浮的距离还不一样（八卦浮得最凶），
-                // 两列一对比就显得不齐。DrawnRadius 是图形真正画到的半径，锚点因此贴边。
+                // 锚点环贴可见外缘放（DrawnRadius），基准说明见 OpAnchorRingVisibleR。
                 double drawnR = _opPreviewMenu.DrawnRadius;
                 if (double.IsNaN(drawnR) || drawnR <= 0) drawnR = visualR;
 
-                // ---- 第一遍：量出每行的起点、朝内边缘离菜单中心多远（先不画）----
-                // 分两遍是因为**引出段长度要整列统一**（见下）—— 得先知道全列 4 格的锚点在哪；
-                // 顺带量出 rowInnerDist：锚点环的硬天花板，显示缩放由它反解。
-                var rowAx = new double[8];      // 起点 x：下拉框朝内边缘 ∓ OpEdgeGap
-                var rowAy = new double[8];      // 起点 y：下拉框侧边的**中点**（本轮起不再滑动）
-                var dotX = new double[8];
-                var dotY = new double[8];
+                var boxRects = new Rect[8];
                 var live = new bool[8];
-                var corridorX = new double[2];  // [0] 左列、[1] 右列（见 OpCorridorLead）
                 double rowInnerDist = double.NaN;
 
                 for (int i = 0; i < 8; i++)
                 {
-                    var row = _opRows[i];
-                    if (row == null || row.ActualWidth <= 0) continue;
-
-                    Rect rr;
-                    try
-                    {
-                        rr = row.TransformToAncestor(OpLayoutGrid)
-                                .TransformBounds(new Rect(0, 0, row.ActualWidth, row.ActualHeight));
-                    }
-                    catch { continue; }
-
-                    // 下拉框（真正能点的那个控件）在同一坐标系里的矩形。
-                    // ⚠️ 横向必须量它、不能量行 Border：行 Border 带内边距（现 4px + 1px 描边），
-                    //    下拉框比行窄一大截 —— 早先按行算，线头就悬在行的留白里、离下拉框 10px，
-                    //    看着"没落到下拉框上"（2026-09-22 用户反馈）。
-                    //    现在分工明确：**行 Border 只管纵向（行中心 / 起点行程），横向以下拉框为准。**
                     var box = _opCombos[i];
-                    if (box == null || box.ActualWidth <= 0) continue;
+                    if (box == null || box.ActualWidth <= 0 || box.ActualHeight <= 0) continue;
+
                     Rect boxR;
                     try
                     {
-                        boxR = box.TransformToAncestor(OpLayoutGrid)
+                        boxR = box.TransformToAncestor(OpRingStage)
                                   .TransformBounds(new Rect(0, 0, box.ActualWidth, box.ActualHeight));
                     }
                     catch { continue; }
-
-                    // 起点 x：下拉框的朝内边缘再让出 OpEdgeGap（2px）。
-                    rowAx[i] = i >= 4 ? boxR.Right + OpEdgeGap : boxR.Left - OpEdgeGap;
-
-                    // 起点 y：**下拉框侧边的中点** —— 2026-09-22 第四轮按用户要求钉死。
-                    // ⚠️ 这一条与第三轮的"起点沿行的内边缘滑动到锚点高度"是**互斥**的：
-                    //    滑动换来了更少的段数（总段数 24 → 12），但起点会滑到框的上下角上，
-                    //    看着不像从这一行引出来的。用户标注的红线明确要求"终点落在下拉框
-                    //    侧边中点"，所以滑动整个取消 —— 段数随之回升，这是自觉付出的代价。
-                    rowAy[i] = boxR.Top + boxR.Height / 2.0;
-
-                    // 这一行朝内边缘离菜单中心有多远 —— 锚点环的硬天花板。
-                    // 正左 / 正右那两个锚点就顶在这条线上，越过去点就落进行里、引线退化成短线。
-                    // 两列各 4 行、同列的朝内边缘本就落在同一个 x 上，取最小只是防呆（等值）。
-                    double d = i >= 4 ? (center.X - rr.Right) : (rr.Left - center.X);
-                    if (double.IsNaN(rowInnerDist) || d < rowInnerDist) rowInnerDist = d;
-
+                    boxRects[i] = boxR;
                     live[i] = true;
+
+                    // 下拉框离菜单中心的最近距离（矩形到点的距离）—— 锚点环的硬天花板。
+                    double nx = center.X < boxR.Left ? boxR.Left - center.X
+                              : (center.X > boxR.Right ? center.X - boxR.Right : 0);
+                    double ny = center.Y < boxR.Top ? boxR.Top - center.Y
+                              : (center.Y > boxR.Bottom ? center.Y - boxR.Bottom : 0);
+                    double d = Math.Sqrt(nx * nx + ny * ny);
+                    if (double.IsNaN(rowInnerDist) || d < rowInnerDist) rowInnerDist = d;
                 }
 
-                // ---- 显示缩放：由"锚点环不许越进行内边缘"反解（不是固定系数）----
-                // ⚠️ 顺序要紧：锚点位置依赖 _opFit，所以必须先定缩放、再算锚点。
-                // 缩放只改菜单的 RenderTransform（以中心为原点），不触发重新布局，
-                // 菜单中心与图形方向都不变 —— 同一个回调里改完接着算锚点是自洽的。
-                // 详见 ComputeOpFitCap 的注释（含"为什么不再用固定系数"）。
-                //
-                // 判据用"值不同就重算"而不是"只准变小"：这样每一次都会收敛到
-                // min(画布可用尺寸, 锚点环约束) —— 上一次遗留的偏小值也能自己修回来。
-                if (live[0] || live[4])
+                // ---- 显示缩放：min(不越进场内选项框, 统一锚点环 93/drawnR) ----
+                // 顺序要紧：锚点位置依赖 _opFit，必须先定缩放、再算锚点。
+                bool anyLive = false;
+                for (int i = 0; i < 8; i++) anyLive |= live[i];
+                if (anyLive)
                 {
-                    // 上限取**两者较小**：
-                    // ① 不许越进行的内边缘 —— ComputeOpFitCap 按实测反解；
-                    // ② **统一锚点环半径** —— 让四种样式的引线几何完全一致。
-                    //    这条比①更紧（八卦 1.135 vs 上限 1.167），是"八条线能不能对齐"的
-                    //    决定性约束，见 OpAnchorRingVisibleR。
                     double capFit = Math.Min(ComputeOpFitCap(rowInnerDist, drawnR),
                                              OpAnchorRingVisibleR / drawnR);
                     if (Math.Abs(capFit - _opFit) > 0.005)
@@ -2543,57 +2596,44 @@ namespace WinLoop.UI
                     }
                 }
 
-                // 锚点环：可见外缘 × 显示缩放 + 固定空隙。
-                // ⚠️ 一定要乘 _opFit：上面可能刚把菜单缩小，看得见的边也跟着缩。
                 double anchorR = drawnR * _opFit + OpAnchorGap;
 
                 for (int i = 0; i < 8; i++)
                 {
                     if (!live[i]) continue;
 
-                    // 第 i 个扇区的**中心方向**（Position1 = 正上方，顺时针每 45° 一格），
-                    // 与 RadialMenu.FirstSectorAxisDeg / SectorDeg 一致。
+                    // 第 i 个扇区的中心方向：Position1 正上（-90°），顺时针每 45° 一格。
                     double rad = (-90.0 + i * 45.0) * Math.PI / 180.0;
-                    dotX[i] = center.X + Math.Cos(rad) * anchorR;
-                    dotY[i] = center.Y + Math.Sin(rad) * anchorR;
-                }
+                    double ux = Math.Cos(rad);
+                    double uy = Math.Sin(rad);
+                    double ax = center.X + ux * anchorR;
+                    double ay = center.Y + uy * anchorR;
 
-                // ---- 竖直走廊：整列共用一条竖线 ----
-                // 起点被钉在下拉框侧边中点之后，"起点高度"就不再可调；锚点 y 与它不等时
-                // 必须找一条竖直段把差值走完。这条竖线放在**图形与下拉框之间、锚点环再往外
-                // OpCorridorLead** 的位置 —— 贴着下拉框边竖走会像"给框描边"，贴着锚点环
-                // 又会和锚点/其它线挤在一起。由锚点环半径推导（而不是写死像素），窗口变窄时
-                // 锚点环被收小、走廊自动跟着往里。
-                double corridorDist = anchorR + OpCorridorLead;
-                corridorX[0] = center.X - corridorDist;   // 左列
-                corridorX[1] = center.X + corridorDist;   // 右列
-
-                // ---- 画线 + 锚点 ----
-                // 形态固定为三段「水平引出 → 竖直走廊 → 水平接入」（锚点与起点同高时退化成一段）。
-                // 这就是用户 2026-09-22 标注的红线形状。见 BuildOpConnectorGeometry。
-                for (int i = 0; i < 8; i++)
-                {
-                    if (!live[i]) continue;
-
-                    double ax = rowAx[i], ay = rowAy[i], cx = dotX[i], cy = dotY[i];
-                    double midX = corridorX[i >= 4 ? 0 : 1];
+                    // 终点 = 这条射线与下拉框矩形的交点（框中心就摆在该射线上）。
+                    // 沿射线走 t：框内满足 |t*ux - k*ux| ≤ halfW 且 |t*uy - k*uy| ≤ halfH，
+                    // 取较紧的一侧 → 入框处 t = k − min(halfW/|ux|, halfH/|uy|)。
+                    Rect boxR = boxRects[i];
+                    double hw = boxR.Width / 2.0, hh = boxR.Height / 2.0;
+                    double bx = boxR.Left + hw, by = boxR.Top + hh;
+                    double k = (bx - center.X) * ux + (by - center.Y) * uy;
+                    double inset = double.PositiveInfinity;
+                    if (Math.Abs(ux) > 1e-6) inset = Math.Min(inset, hw / Math.Abs(ux));
+                    if (Math.Abs(uy) > 1e-6) inset = Math.Min(inset, hh / Math.Abs(uy));
+                    double t = k - inset;
+                    double fx = center.X + ux * t;
+                    double fy = center.Y + uy * t;
 
                     var line = new System.Windows.Shapes.Path
                     {
-                        Data = BuildOpConnectorGeometry(ax, ay, midX, cx, cy),
+                        Data = BuildOpConnectorGeometry(ax, ay, fx, fy),
                         IsHitTestVisible = false,
-                        // 折点是直角：join 用 Miter。用 Round 会把直角磨成一截小圆弧，
-                        // 那是"变相的圆角转弯"，与本次要求相悖（线宽只有 1.3，Miter 不会爆尖）。
-                        StrokeLineJoin = PenLineJoin.Miter,
                         StrokeStartLineCap = PenLineCap.Round,
                         StrokeEndLineCap = PenLineCap.Round
                     };
                     OpConnectorLayer.Children.Add(line);
                     _opLines[i] = line;
 
-                    // 扇区端一个实心小圆点，明确"这条线指向这里"。
-                    // 尺寸/颜色统一由 PaintOpConnector 给（它会按选中态放大，所以这里不写死大小）。
-                    _opDotCenters[i] = new Point(cx, cy);
+                    _opDotCenters[i] = new Point(ax, ay);
                     var dot = new System.Windows.Shapes.Ellipse { IsHitTestVisible = false };
                     OpConnectorLayer.Children.Add(dot);
                     _opDots[i] = dot;
@@ -2608,42 +2648,11 @@ namespace WinLoop.UI
         }
 
         /// <summary>
-        /// 生成一条引线的几何：**下拉框侧边中点 → 水平引出 → 竖直走廊 → 水平接入 → 锚点**。
-        /// <para>
-        /// 只有两种合法形态：
-        /// ① 起点与锚点同高（差 &lt; 0.5px）→ **一段水平直线**（退化形态，最省）；
-        /// ② 否则 → **水平 + 竖直 + 水平**三段，两个直角折点，join 用 Miter。
-        /// </para>
-        /// <para>
-        /// 2026-09-22 第四轮（用户标注红线后的定版）。前三版都别拿回来：
-        /// ① "水平引出段 + 一条斜线直达锚点" —— 斜段的长度与倾角由"行 y 与锚点 y 之差"决定，
-        /// 而行的 y 是等距排布、锚点的 y 是圆周均布反算的，两者天然对不上：8 条斜线长短倾角
-        /// 各异，正上 / 正下还会甩出上百像素的长斜线（用户原话"引线的伸展看着又回到之前的版本"）；
-        /// ② 第一版三段正交（走廊贴图形、引出段很短）—— 走廊太靠里，竖段紧擦图案；
-        /// ③ 第三轮"起点沿行边缘滑动 + 两段（竖→横）"—— 段数最少（24 → 12），但**起点会滑到
-        /// 下拉框的上下角上**（锚点离行中心 40px 时，行程只有 21px，起点只能压在框角），
-        /// 看着不像从这一行引出来的。用户标了红线要求"终点落在下拉框侧边的中点"，故本轮改为
-        /// 起点钉死在侧边中点、差值交给走廊，**总段数回升到 24（8×3）是自觉付出的代价**。
-        /// </para>
-        /// <para>
-        /// ⚠️ 顺序不能反成"竖 → 横 → 竖"：那样水平引出段会消失，竖段贴着下拉框侧边走
-        /// （像给框描边），用户红线里明确是先从框的侧边中点**水平**出来。
-        /// </para>
-        /// <para>
-        /// ⚠️ 也**不能**为了省段数把起点从侧边中点滑走 —— 那就退回第三轮了，见上。
-        /// </para>
-        /// <para>
-        /// 自检按"1 段水平直线 或 3 段（横 + 竖 + 横，首末段水平）"断言结构 —— 圆角一旦被加回来
-        /// （出现 Bezier / Arc 段）或混进斜段都会直接 FAIL。
-        /// </para>
+        /// 生成一条放射引线的几何（2026-12-17 第七轮）：**一段直线**。
+        /// 起点 = 扇区锚点，终点 = 该扇区方向上的下拉框边缘（射线与框矩形的交点）。
+        /// 八条线从锚点环向外呈放射状直连各自的框，长短相近、互不交叉。
         /// </summary>
-        /// <param name="ax">起点 x：下拉框朝内边缘 ∓ <see cref="OpEdgeGap"/>。</param>
-        /// <param name="ay">起点 y：下拉框侧边的**中点**。</param>
-        /// <param name="midX">竖直走廊的 x（见 <see cref="OpCorridorLead"/>）。</param>
-        /// <param name="cx">锚点 x。</param>
-        /// <param name="cy">锚点 y。</param>
-        private static Geometry BuildOpConnectorGeometry(double ax, double ay, double midX,
-                                                         double cx, double cy)
+        private static Geometry BuildOpConnectorGeometry(double ax, double ay, double bx, double by)
         {
             var fig = new PathFigure
             {
@@ -2651,47 +2660,7 @@ namespace WinLoop.UI
                 IsClosed = false,
                 IsFilled = false
             };
-
-            // 候选折点按顺序：走廊上的两个折点 → 锚点。
-            // 相邻重复点（差 < 0.5）直接丢掉 —— 否则会留出零长段：
-            // 屏幕上是个"毛刺"，自检的数段数也会虚高。
-            var pts = new List<Point>(3);
-            void AddPt(double x, double y)
-            {
-                if (pts.Count > 0)
-                {
-                    Point prev = pts[pts.Count - 1];
-                    if (Math.Abs(prev.X - x) < 0.5 && Math.Abs(prev.Y - y) < 0.5) return;
-                }
-                pts.Add(new Point(x, y));
-            }
-
-            // ⚠️ 退化门限取 **1.0**（不是 0.5）：布局是把行心**对齐到**锚点环半径 R=99，
-            // 而 R 在四种菜单样式下是 99.0~99.4（八卦样式元素外扩 1.2 倍，fit 被画布夹在 93.4）。
-            // 用 0.5 的话"行心 99 vs 锚点 99.4"只剩 0.1px 余量，稍有取整就会多出一根
-            // 0.4px 的竖直段 —— 屏幕上是一根看不见的毛刺，却会让这条线从"1 段"变成"3 段"
-            // （自检的形态断言、用户的"不要转角"都直接挂掉）。
-            // 1.0px 以内的台阶肉眼看不出是折线，老实画成一段直线才是正确形态。
-            if (Math.Abs(cy - ay) < 1.0)
-            {
-                // 起点与锚点同高：一条水平直线就到位（**最省的形态**）。
-                // 硬摆两个"零长折点"会得到三段共线的直线，画出来一样、
-                // 但结构上多两段，不如老实画一段。
-                AddPt(cx, cy);
-            }
-            else
-            {
-                AddPt(midX, ay);   // 水平引出：从下拉框侧边中点平着走到走廊
-                AddPt(midX, cy);   // 竖直走廊：在走廊上把高度差走完
-                AddPt(cx, cy);     // 水平接入：在锚点的高度上平推进锚点
-            }
-
-            foreach (Point p in pts) fig.Segments.Add(new LineSegment(p, true));
-
-            // 兜底：起点与终点重合时上面一段都加不进来 —— 给一条零长直线，
-            // 免得交出一个没有段的 PathFigure（自检会判结构异常）。
-            if (fig.Segments.Count == 0)
-                fig.Segments.Add(new LineSegment(new Point(cx, cy), true));
+            fig.Segments.Add(new LineSegment(new Point(bx, by), true));
 
             var geo = new PathGeometry();
             geo.Figures.Add(fig);
@@ -2700,7 +2669,7 @@ namespace WinLoop.UI
         }
 
         /// <summary>
-        /// 三栏布局此刻是否该画（与 <see cref="ShouldShowPreview"/> 同一套判据，
+        /// 环形布局此刻是否该画（与 <see cref="ShouldShowPreview"/> 同一套判据，
         /// 只差"停在哪一页"）。
         /// </summary>
         private bool ShouldShowOpPreview()
@@ -2719,32 +2688,19 @@ namespace WinLoop.UI
             }
         }
 
-        
-        private void HighlightPositionLine(int positionIndex, bool highlight, System.Windows.Shapes.Line[] lines = null)
-        {
-            // 此方法暂时保留，但当前不再使用折线悬停效果
-        }
-
-        private void AddSliderEventHandlers()
-        {
-            try
-            {
-                // 已改用整数文本框控件，保留此方法为兼容（无操作）
-                return;
-            }
-            catch (Exception ex)
-            {
-                App.Log("AddSliderEventHandlers error: " + ex.Message);
-            }
-        }
-
         private void OnSaveButton_Click_New(object sender, RoutedEventArgs e)
         {
             try
             {
                 SaveConfig();
                 _configManager.SaveConfig(_config);
-                
+
+                // 落盘成功后才把修饰键记为"已持久化"，并主动推一次运行态：
+                // 正常路径在用户下拉时已推过（幂等）；这里兜底「恢复默认 → 确定」这条
+                // 未产生 SelectionChanged 的路径。
+                _lastPersistedSnapModifier = _config.SystemSnapModifier;
+                App.UpdateSystemSnapModifier(_config.SystemSnapModifier);
+
                 // 应用自启动设置
                 SystemIntegration.AutoStartManager.ApplyAutoStartSetting(_config.AutoStart);
                 
@@ -2804,7 +2760,10 @@ namespace WinLoop.UI
                             FooterStatusText.Text = string.Empty;
                             FooterStatusText.Foreground = (System.Windows.Media.Brush)FindResource("TextFaint");
                         }
-                        catch { }
+                        catch (Exception exFooter)
+                        {
+                            App.LogVerbose("Clear footer status error: " + exFooter.Message);
+                        }
                     };
                 }
                 _footerStatusTimer.Stop();

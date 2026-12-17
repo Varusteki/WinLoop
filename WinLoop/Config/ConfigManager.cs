@@ -273,23 +273,56 @@ namespace WinLoop.Config
                 App.LogVerbose($"Saving config to {_configPath}");
                 App.LogVerbose(json);
 
-                // 落盘前把「上一次的配置」留一份 .bak：配置大多是用户手工调出来的，
-                // 而这里是无条件覆盖，一旦被错误的值写坏就找不回来了。
-                // 备份失败不能影响保存本身，所以单独包一层。
+                // 落盘改为「临时文件 + 原子替换」（2026-12-17）：
+                // 原先 File.WriteAllText 是"先截断再写"，写一半进程退出/被杀就会留下半截 JSON；
+                // 新进程缓存为空时读到半截文件只能回落默认配置，用户的配色/按键映射全丢。
+                // 现在先把内容完整写进同目录 .tmp 并 Flush(true) 刷盘，再整体替换正式文件：
+                //   · 替换失败 → 正式文件原封不动，.tmp 在 finally 里清掉；
+                //   · File.Replace 顺手把旧文件退到 .bak（替代原先的 File.Copy 备份），
+                //     备份失败也不影响新文件已经生效。
+                string tmpPath = _configPath + ".tmp";
+                string bakPath = _configPath + ".bak";
                 try
                 {
+                    using (var fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                    using (var sw = new StreamWriter(fs, new System.Text.UTF8Encoding(false)))
+                    {
+                        sw.Write(json);
+                        sw.Flush();
+                        fs.Flush(true);
+                    }
+
                     if (File.Exists(_configPath))
                     {
-                        string bak = _configPath + ".bak";
-                        File.Copy(_configPath, bak, true);
+                        try
+                        {
+                            File.Replace(tmpPath, _configPath, bakPath, true);
+                        }
+                        catch (Exception exReplace)
+                        {
+                            // 个别文件系统（FAT / 部分重定向目录）不支持 Replace，降级为"先备份再覆盖"
+                            App.Log("SaveConfig File.Replace unavailable, fallback to copy: " + exReplace.Message);
+                            try
+                            {
+                                if (File.Exists(_configPath)) File.Copy(_configPath, bakPath, true);
+                            }
+                            catch (Exception exBak)
+                            {
+                                App.Log("SaveConfig fallback backup skipped: " + exBak.Message);
+                            }
+                            File.Copy(tmpPath, _configPath, true);
+                            File.Delete(tmpPath);
+                        }
+                    }
+                    else
+                    {
+                        File.Move(tmpPath, _configPath);
                     }
                 }
-                catch (System.Exception exBak)
+                finally
                 {
-                    App.Log("SaveConfig backup skipped: " + exBak.Message);
+                    try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
                 }
-
-                File.WriteAllText(_configPath, json);
 
                 // 落盘后立刻让文本缓存失效：否则紧接着的 LoadConfig 会命中旧文本。
                 InvalidateCache();
